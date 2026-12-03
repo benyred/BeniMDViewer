@@ -113,6 +113,8 @@ public:
 
     bool Load(const std::wstring& path);
     bool Reload();
+    // ファイルの更新日時が、読み込んだときから変わっているか（消えた・読めない場合は false）
+    bool ChangedOnDisk() const;
     void InvalidateLayout() { layoutWidth_ = -1; }
     // 幅かフォントが変わっていればレイアウトし直す。作り直したら true
     bool EnsureLayout(HDC hdc, const Fonts& f, int width);
@@ -130,6 +132,20 @@ public:
     void SelectWordAt(const TextPos& p);
     std::wstring SelectedText() const;
 
+    // ---- 検索（Ctrl+F） ----
+    struct FindMatch { TextPos s, e; };   // e は最後の文字の次
+    std::wstring findQuery;               // 空なら検索していない
+    std::vector<FindMatch> findMatches;   // 文書の順に並ぶ
+    int findCur = -1;                     // 今の一致（強く強調する）
+    // 検索語を変える。今の一致は、表示中の位置（scrollY）以降で最初のもの
+    void SetFind(const std::wstring& query);
+    void ClearFind() { findQuery.clear(); findMatches.clear(); findCur = -1; }
+    void StepFind(int dir);               // 次 (+1) / 前 (-1)。端まで行ったら反対の端へ
+    // 今の一致が見えるようにする。コードブロックは横スクロールも合わせる。
+    // 望ましい scrollY を返す（見えていれば今のまま）
+    int RevealFind(HDC hdc, int viewH);
+    void SelectCurrentFind();             // 今の一致を選択状態にする（検索を閉じたとき用）
+
     // ---- コードブロック ----
     int CodeBoxAt(int x, int docY) const;          // その位置のブロック番号（なければ -1）
     RECT ThumbRect(int box) const;                 // 横スクロールバーのつまみ（文書座標）
@@ -141,4 +157,7 @@ private:
     int layoutWidth_ = -1;
     int layoutGen_ = -1;
     void Build(HDC hdc, const Fonts& f, int width);
+    void RunFind();   // findQuery で findMatches を作り直す（findCur は範囲内に収める）
+    void PaintRange(HDC hdc, const Fonts& f, int li, int top, const TextPos& s, const TextPos& e,
+                    bool fill) const;
 };

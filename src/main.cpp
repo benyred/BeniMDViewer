@@ -15,12 +15,15 @@ namespace {
 
 const wchar_t kMainClass[] = L"MdViewMainWindow";
 const wchar_t kViewClass[] = L"MdViewContentView";
+const wchar_t kFindClass[] = L"MdViewFindBar";   // 下に出す検索欄
 const wchar_t kAppName[]   = L"mdview";
 const int kDefaultFontPx = 16;
 const int kMinFontPx = 9;
 const int kMaxFontPx = 40;
 const UINT_PTR kAutoScrollTimer = 1;
 const UINT_PTR kCopiedTimer = 2;   // 「コピーしました」表示を消すタイマー
+const UINT_PTR kWatchTimer = 3;    // 表示中のファイルが更新されたかを確かめるタイマー（メインウィンドウ）
+const UINT kWatchInterval = 1000;
 
 // 単一インスタンス化：2回目以降の起動は、既存プロセスへパスを WM_COPYDATA で渡して終わる
 const wchar_t kInstanceMutex[] = L"Local\\mdview-single-instance";
@@ -30,7 +33,7 @@ const UINT WM_APP_OPEN_PENDING = WM_APP + 1;  // 受け取ったパスを、メ�
 enum : UINT {
     IDM_OPEN = 100, IDM_NEW_WINDOW, IDM_RELOAD, IDM_REOPEN_TAB, IDM_CLOSE_TAB, IDM_CLOSE_WINDOW,
     IDM_EXIT, IDM_COPY, IDM_SELECT_ALL, IDM_ZOOM_IN, IDM_ZOOM_OUT, IDM_ZOOM_RESET,
-    IDM_NEXT_TAB, IDM_PREV_TAB, IDM_ABOUT,
+    IDM_NEXT_TAB, IDM_PREV_TAB, IDM_ABOUT, IDM_FIND, IDM_FIND_NEXT, IDM_FIND_PREV,
     IDM_TAB_FIRST = 200,   // Alt+1 ～ Alt+9
 };
 
@@ -77,7 +80,15 @@ struct MainWindow {
     int dragStartX = 0;
     int dragStartScroll = 0;
 
+    // 検索欄（Ctrl+F。ウィンドウの下に出す）
+    HWND findBar = nullptr;
+    HWND findEdit = nullptr;
+    bool findOpen = false;
+    int findHot = 0;   // マウスが乗っているボタン（0 なし / 1 前へ / 2 次へ / 3 ×）
+    bool findTracking = false;
+
     int TabBarH() const { return fonts.S(36); }
+    int FindBarH() const { return findOpen ? fonts.S(40) : 0; }
     Document* Active() const { return active >= 0 ? tabs[active].get() : nullptr; }
 };
 
@@ -214,6 +225,292 @@ void ScrollTo(MainWindow* w, int y) {
 // タブ
 // ----------------------------------------------------------------------
 
+// ----------------------------------------------------------------------
+// 検索欄（Ctrl+F）：ウィンドウの下に出す（Sublime Text 風）。閉じるのは Esc と ×
+// ----------------------------------------------------------------------
+
+const COLORREF kFindAccent = RGB(0xE5, 0x0B, 0x60);   // 入力欄の枠（入力中）と「見つかりません」
+const COLORREF kFindBtn    = RGB(236, 239, 243);       // Find / Find Prev ボタン
+const COLORREF kFindBtnHot = RGB(248, 249, 251);       // マウスが乗ったとき
+WNDPROC g_editProc = nullptr;                          // 入力欄（EDIT）の元のウィンドウ手続き
+
+// 本文・検索欄の位置をウィンドウの大きさに合わせる
+void LayoutMain(MainWindow* w) {
+    RECT rc;
+    GetClientRect(w->hwnd, &rc);
+    int bh = w->TabBarH(), fh = w->FindBarH();
+    MoveWindow(w->view, 0, bh, rc.right, std::max(0L, rc.bottom - bh - fh), TRUE);
+    if (w->findBar) {
+        if (w->findOpen) MoveWindow(w->findBar, 0, rc.bottom - fh, rc.right, fh, TRUE);
+        ShowWindow(w->findBar, w->findOpen ? SW_SHOWNA : SW_HIDE);
+    }
+}
+
+// 検索欄の中の配置（入力欄の枠・件数・×）
+struct FindLayout { RECT box, edit, prev, next, count, close; };
+FindLayout GetFindLayout(MainWindow* w) {
+    RECT rc;
+    GetClientRect(w->findBar, &rc);
+    const Fonts& f = w->fonts;
+    FindLayout L{};
+    int m = f.S(7);
+    L.box = { f.S(10), m, f.S(10) + f.S(340), rc.bottom - m };
+    if (L.box.right > rc.right - f.S(360)) L.box.right = std::max(L.box.left + f.S(80), (LONG)rc.right - f.S(360));
+    // 入力欄は文字の高さで、枠の縦中央に置く
+    HDC hdc = GetDC(w->findBar);
+    HGDIOBJ old = SelectObject(hdc, f.ui);
+    TEXTMETRICW tm;
+    GetTextMetricsW(hdc, &tm);
+    SelectObject(hdc, old);
+    ReleaseDC(w->findBar, hdc);
+    int eh = tm.tmHeight;
+    int ey = (L.box.top + L.box.bottom - eh) / 2;
+    L.edit = { L.box.left + f.S(8), ey, L.box.right - f.S(8), ey + eh };
+    int cs = f.S(26);
+    L.close = { rc.right - f.S(10) - cs, (rc.bottom - cs) / 2, rc.right - f.S(10), (rc.bottom + cs) / 2 };
+    // 「Find」「Find Prev」ボタン（平らなボタン。入力欄のすぐ右。Sublime Text と同じ並び）
+    L.next = { L.box.right + f.S(8), L.box.top, L.box.right + f.S(8) + f.S(80), L.box.bottom };
+    L.prev = { L.next.right + f.S(6), L.box.top, L.next.right + f.S(6) + f.S(96), L.box.bottom };
+    L.count = { L.prev.right + f.S(14), 0, L.close.left - f.S(8), rc.bottom };
+    return L;
+}
+
+// 検索欄のどのボタンの上か（0 なし / 1 前へ / 2 次へ / 3 ×）
+int FindHitTest(MainWindow* w, POINT pt) {
+    FindLayout L = GetFindLayout(w);
+    if (PtInRect(&L.prev, pt)) return 1;
+    if (PtInRect(&L.next, pt)) return 2;
+    if (PtInRect(&L.close, pt)) return 3;
+    return 0;
+}
+
+// 今の一致が見えるようにスクロールする
+void RevealFind(MainWindow* w) {
+    Document* d = w->Active();
+    if (!d) return;
+    HDC hdc = GetDC(w->view);
+    int y = d->RevealFind(hdc, ViewHeight(w));
+    ReleaseDC(w->view, hdc);
+    ScrollTo(w, y);
+    InvalidateRect(w->view, nullptr, FALSE);
+    InvalidateRect(w->findBar, nullptr, FALSE);
+}
+
+std::wstring FindText(MainWindow* w) {
+    int n = GetWindowTextLengthW(w->findEdit);
+    std::wstring t(n, L'\0');
+    if (n > 0) GetWindowTextW(w->findEdit, &t[0], n + 1);
+    return t;
+}
+
+// 入力が変わったら探し直す
+void OnFindChanged(MainWindow* w) {
+    Document* d = w->Active();
+    if (!d) { InvalidateRect(w->findBar, nullptr, FALSE); return; }
+    std::wstring q = FindText(w);
+    if (q.empty()) d->ClearFind();
+    else d->SetFind(q);
+    RevealFind(w);
+}
+
+// タブを切り替えたとき：検索欄が開いていれば同じ語で探す（スクロールはしない）。閉じていれば消す
+void ApplyFindToActive(MainWindow* w) {
+    Document* d = w->Active();
+    if (!d) return;
+    if (!w->findOpen) {
+        if (!d->findQuery.empty()) d->ClearFind();
+        return;
+    }
+    std::wstring q = FindText(w);
+    if (q != d->findQuery) {
+        if (q.empty()) d->ClearFind();
+        else d->SetFind(q);
+    }
+    InvalidateRect(w->findBar, nullptr, FALSE);
+}
+
+void OpenFind(MainWindow* w) {
+    bool wasOpen = w->findOpen;
+    w->findOpen = true;
+    LayoutMain(w);
+    // 選択中の短い文字（1行）があれば、それを検索語にする
+    Document* d = w->Active();
+    std::wstring sel = d ? d->SelectedText() : L"";
+    if (!sel.empty() && sel.size() <= 200 && sel.find_first_of(L"\r\n") == std::wstring::npos) {
+        SetWindowTextW(w->findEdit, sel.c_str());   // EN_CHANGE で探す
+    } else if (!wasOpen) {
+        OnFindChanged(w);   // 前回の語が残っていれば探し直す
+    }
+    SetFocus(w->findEdit);
+    SendMessageW(w->findEdit, EM_SETSEL, 0, -1);
+    InvalidateRect(w->findBar, nullptr, FALSE);
+}
+
+void CloseFind(MainWindow* w) {
+    if (!w->findOpen) return;
+    w->findOpen = false;
+    if (Document* d = w->Active()) d->SelectCurrentFind();   // 閉じたら今の一致を選択（Ctrl+C できる）
+    for (auto& t : w->tabs) t->ClearFind();
+    LayoutMain(w);
+    SetFocus(w->view);
+    InvalidateRect(w->view, nullptr, FALSE);
+}
+
+void StepFind(MainWindow* w, int dir) {
+    if (!w->findOpen) { OpenFind(w); return; }
+    Document* d = w->Active();
+    if (!d || d->findMatches.empty()) return;
+    d->StepFind(dir);
+    RevealFind(w);
+}
+
+// 入力欄：Enter / Shift+Enter で次・前、Esc で閉じる、Ctrl+A で全選択
+LRESULT CALLBACK FindEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    MainWindow* w = FromHwnd(GetAncestor(hwnd, GA_ROOT));
+    if (w) {
+        if (msg == WM_KEYDOWN) {
+            if (wp == VK_RETURN) { StepFind(w, GetKeyState(VK_SHIFT) < 0 ? -1 : 1); return 0; }
+            if (wp == VK_ESCAPE) { CloseFind(w); return 0; }
+            if (wp == 'A' && GetKeyState(VK_CONTROL) < 0) { SendMessageW(hwnd, EM_SETSEL, 0, -1); return 0; }
+        }
+        if (msg == WM_CHAR && (wp == L'\r' || wp == 27 || wp == 1)) return 0;   // ビープ音を鳴らさない
+    }
+    return CallWindowProcW(g_editProc, hwnd, msg, wp, lp);
+}
+
+LRESULT CALLBACK FindBarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    MainWindow* w = FromHwnd(GetParent(hwnd));
+    switch (msg) {
+    case WM_CREATE: {
+        HWND e = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                 0, 0, 0, 0, hwnd, nullptr, g_inst, nullptr);
+        g_editProc = (WNDPROC)SetWindowLongPtrW(e, GWLP_WNDPROC, (LONG_PTR)FindEditProc);
+        if (w) w->findEdit = e;
+        return 0;
+    }
+    case WM_SIZE:
+        if (w && w->findEdit) {
+            SendMessageW(w->findEdit, WM_SETFONT, (WPARAM)w->fonts.ui, FALSE);
+            FindLayout L = GetFindLayout(w);
+            MoveWindow(w->findEdit, L.edit.left, L.edit.top, L.edit.right - L.edit.left,
+                       L.edit.bottom - L.edit.top, TRUE);
+        }
+        return 0;
+
+    case WM_COMMAND:
+        if (w && HIWORD(wp) == EN_CHANGE) OnFindChanged(w);
+        if (w && (HIWORD(wp) == EN_SETFOCUS || HIWORD(wp) == EN_KILLFOCUS))
+            InvalidateRect(hwnd, nullptr, FALSE);   // 枠の色を変える
+        return 0;
+
+    case WM_CTLCOLOREDIT:
+        SetBkColor((HDC)wp, RGB(255, 255, 255));
+        return (LRESULT)GetStockObject(WHITE_BRUSH);
+
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        if (w) {
+            const Fonts& f = w->fonts;
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            FindLayout L = GetFindLayout(w);
+            auto fill = [&](RECT r, COLORREF c) {
+                SetDCBrushColor(hdc, c);
+                FillRect(hdc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
+            };
+            fill(rc, kBarBg);
+            fill({ 0, 0, rc.right, std::max(1, f.S(1)) }, kBarLine);
+
+            // 入力欄の枠（入力中はピンク）
+            bool focus = GetFocus() == w->findEdit;
+            int t = std::max(1, f.S(1));
+            fill(L.box, focus ? kFindAccent : kBarLine);
+            fill({ L.box.left + t, L.box.top + t, L.box.right - t, L.box.bottom - t }, RGB(255, 255, 255));
+
+            // 件数
+            SetBkMode(hdc, TRANSPARENT);
+            HGDIOBJ oldFont = SelectObject(hdc, f.ui);
+            Document* d = w->Active();
+            std::wstring msgText;
+            COLORREF col = kTabText;
+            if (d && !d->findQuery.empty()) {
+                if (d->findMatches.empty()) { msgText = L"0 / 0"; col = kFindAccent; }   // 見つからないときはピンク
+                else msgText = std::to_wstring(d->findCur + 1) + L" / " +
+                               std::to_wstring(d->findMatches.size());
+            }
+            SetTextColor(hdc, col);
+            RECT cr = L.count;
+            DrawTextW(hdc, msgText.c_str(), -1, &cr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+
+            // 「Find」「Find Prev」：文字だけの平らなボタン。乗ると明るくなる。一致が無いときは文字を薄く
+            bool can = d && !d->findMatches.empty();
+            auto button = [&](RECT r, const wchar_t* label, int id) {
+                fill(r, can && w->findHot == id ? kFindBtnHot : kFindBtn);
+                SelectObject(hdc, f.ui);
+                SetTextColor(hdc, can ? kTabTextAct : kHint);
+                DrawTextW(hdc, label, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            };
+            button(L.next, L"Find", 2);
+            button(L.prev, L"Find Prev", 1);
+
+            // ×（タブの × と同じ描き方）
+            if (w->findHot == 3) fill(L.close, kCloseHover);
+            int cx = (L.close.left + L.close.right) / 2, cy = (L.close.top + L.close.bottom) / 2;
+            int a = f.S(5);
+            HPEN pen = CreatePen(PS_SOLID, std::max(1, f.S(1)), kTabText);
+            HGDIOBJ op = SelectObject(hdc, pen);
+            MoveToEx(hdc, cx - a, cy - a, nullptr); LineTo(hdc, cx + a + 1, cy + a + 1);
+            MoveToEx(hdc, cx + a, cy - a, nullptr); LineTo(hdc, cx - a - 1, cy + a + 1);
+            SelectObject(hdc, op);
+            DeleteObject(pen);
+            SelectObject(hdc, oldFont);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_MOUSEMOVE:
+        if (w) {
+            POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+            int hot = FindHitTest(w, pt);
+            if (hot != w->findHot) {
+                w->findHot = hot;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            if (!w->findTracking) {
+                TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
+                TrackMouseEvent(&tme);
+                w->findTracking = true;
+            }
+        }
+        return 0;
+
+    case WM_MOUSELEAVE:
+        if (w) {
+            w->findTracking = false;
+            if (w->findHot) { w->findHot = 0; InvalidateRect(hwnd, nullptr, FALSE); }
+        }
+        return 0;
+
+    case WM_LBUTTONDOWN:
+        if (w) {
+            POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+            switch (FindHitTest(w, pt)) {
+            case 1: StepFind(w, -1); SetFocus(w->findEdit); break;
+            case 2: StepFind(w, 1); SetFocus(w->findEdit); break;
+            case 3: w->findHot = 0; CloseFind(w); break;
+            default: SetFocus(w->findEdit); break;   // 欄のどこを押しても入力できるように
+            }
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
 void UpdateTitle(MainWindow* w) {
     Document* d = w->Active();
     std::wstring t = d ? d->title + L" - " + kAppName : std::wstring(kAppName);
@@ -260,13 +557,26 @@ int HitTab(MainWindow* w, POINT pt, bool* onClose) {
     return -1;
 }
 
+// 表示中のタブのファイルが更新されていたら、黙って読み直す（スクロール位置はそのまま）。
+// 裏のタブは、表に出たとき（ActivateTab）に確かめる。
+// 保存の途中などで読めなかったときは、何も出さずに次の機会に読み直す
+bool ReloadIfChanged(MainWindow* w) {
+    Document* d = w->Active();
+    if (!d || !d->ChangedOnDisk()) return false;
+    if (!d->Reload()) return false;
+    RefreshView(w);
+    return true;
+}
+
 void ActivateTab(MainWindow* w, int i) {
     if (i < 0 || i >= (int)w->tabs.size()) return;
     w->active = i;
+    if (w->tabs[i]->ChangedOnDisk()) w->tabs[i]->Reload();
     LayoutTabs(w);
     InvalidateTabBar(w);
     UpdateTitle(w);
     RefreshView(w);
+    ApplyFindToActive(w);
 }
 
 void CloseTab(MainWindow* w, int i) {
@@ -700,6 +1010,7 @@ void ApplyZoom(int px) {
     g_fontPx = px;
     for (MainWindow* w : g_windows) {
         w->fonts.Create(w->fonts.dpi, g_fontPx);
+        SendMessageW(w->findEdit, WM_SETFONT, (WPARAM)w->fonts.ui, TRUE);   // 古いフォントは消えたため
         RefreshView(w);
     }
 }
@@ -758,6 +1069,10 @@ HMENU BuildMenu() {
     HMENU edit = CreatePopupMenu();
     AppendMenuW(edit, MF_STRING, IDM_COPY, L"コピー(&C)\tCtrl+C");
     AppendMenuW(edit, MF_STRING, IDM_SELECT_ALL, L"すべて選択(&A)\tCtrl+A");
+    AppendMenuW(edit, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(edit, MF_STRING, IDM_FIND, L"検索(&F)\tCtrl+F");
+    AppendMenuW(edit, MF_STRING, IDM_FIND_NEXT, L"次を検索(&N)\tF3");
+    AppendMenuW(edit, MF_STRING, IDM_FIND_PREV, L"前を検索(&P)\tShift+F3");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)edit, L"編集(&E)");
 
     HMENU view = CreatePopupMenu();
@@ -787,6 +1102,9 @@ HACCEL BuildAccelerators() {
         { FCONTROL | FVIRTKEY, 'C', IDM_COPY },
         { FCONTROL | FVIRTKEY, VK_INSERT, IDM_COPY },
         { FCONTROL | FVIRTKEY, 'A', IDM_SELECT_ALL },
+        { FCONTROL | FVIRTKEY, 'F', IDM_FIND },
+        { FVIRTKEY, VK_F3, IDM_FIND_NEXT },
+        { FSHIFT | FVIRTKEY, VK_F3, IDM_FIND_PREV },
         { FCONTROL | FVIRTKEY, VK_TAB, IDM_NEXT_TAB },
         { FCONTROL | FSHIFT | FVIRTKEY, VK_TAB, IDM_PREV_TAB },
         { FCONTROL | FVIRTKEY, VK_NEXT, IDM_NEXT_TAB },
@@ -819,6 +1137,9 @@ void OnCommand(MainWindow* w, UINT id) {
         break;
     }
     case IDM_COPY:         CopySelection(w); break;
+    case IDM_FIND:         OpenFind(w); break;
+    case IDM_FIND_NEXT:    StepFind(w, 1); break;
+    case IDM_FIND_PREV:    StepFind(w, -1); break;
     case IDM_SELECT_ALL:
         if (Document* d = w->Active()) { d->SelectAll(); InvalidateRect(w->view, nullptr, FALSE); }
         break;
@@ -834,6 +1155,7 @@ void OnCommand(MainWindow* w, UINT id) {
             L"Ctrl+Tab : 次のタブ　　Ctrl+Shift+T : 閉じたタブを開き直す\n"
             L"Alt+1～9 : タブを選ぶ　F5 : 再読み込み\n"
             L"Ctrl+C : コピー　　　　Ctrl+A : すべて選択\n"
+            L"Ctrl+F : 検索　　　　　F3 / Shift+F3 : 次・前を検索\n"
             L"Ctrl+ホイール / Ctrl++ / Ctrl+- : 拡大・縮小\n\n"
             L"ファイルをウィンドウにドロップしても開けます。",
             L"mdview について", MB_OK | MB_ICONINFORMATION);
@@ -1212,15 +1534,21 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         w->view = CreateWindowExW(WS_EX_ACCEPTFILES, kViewClass, L"",
                                   WS_CHILD | WS_VISIBLE | WS_VSCROLL,
                                   0, 0, 0, 0, hwnd, nullptr, g_inst, nullptr);
+        w->findBar = CreateWindowExW(0, kFindClass, L"", WS_CHILD | WS_CLIPCHILDREN,
+                                     0, 0, 0, 0, hwnd, nullptr, g_inst, nullptr);
         DragAcceptFiles(hwnd, TRUE);
         g_windows.push_back(w);
         if (!g_lastActive) g_lastActive = w;
+        SetTimer(hwnd, kWatchTimer, kWatchInterval, nullptr);
+        return 0;
+
+    case WM_TIMER:
+        if (wp != kWatchTimer) break;
+        if (!IsIconic(hwnd)) ReloadIfChanged(w);   // 最小化中は表に出たときに確かめる
         return 0;
 
     case WM_SIZE: {
-        int cx = LOWORD(lp), cy = HIWORD(lp);
-        int bh = w->TabBarH();
-        MoveWindow(w->view, 0, bh, cx, std::max(0, cy - bh), TRUE);
+        LayoutMain(w);
         LayoutTabs(w);
         InvalidateTabBar(w);
         return 0;
@@ -1241,6 +1569,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (LOWORD(wp) != WA_INACTIVE) {
             g_lastActive = w;
             SetFocus(w->view);
+            ReloadIfChanged(w);   // ほかのエディタで保存して戻ってきたとき、すぐ反映する
             return 0;
         }
         break;
@@ -1422,6 +1751,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_DPICHANGED: {
         w->fonts.Create(HIWORD(wp), g_fontPx);
+        SendMessageW(w->findEdit, WM_SETFONT, (WPARAM)w->fonts.ui, FALSE);
         const RECT* r = (const RECT*)lp;
         SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1534,6 +1864,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     gc.lpszClassName = kGhostClass;
     RegisterClassExW(&gc);
 
+    WNDCLASSEXW fc = { sizeof(fc) };
+    fc.lpfnWndProc = FindBarProc;
+    fc.hInstance = hInst;
+    fc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    fc.lpszClassName = kFindClass;
+    RegisterClassExW(&fc);
+
     g_accel = BuildAccelerators();
 
     MainWindow* w = CreateMainWindow();
@@ -1557,7 +1894,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
                 continue;
             }
         }
-        if (MainFromRoot(root) && TranslateAcceleratorW(root, g_accel, &msg)) continue;
+        // 検索の入力欄では、編集のキー（Ctrl+C / V / X / A / Z など）を入力欄に渡す
+        bool editKey = false;
+        if (msg.message == WM_KEYDOWN) {
+            MainWindow* mw = MainFromRoot(root);
+            if (mw && msg.hwnd == mw->findEdit) {
+                bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+                WPARAM k = msg.wParam;
+                editKey = (ctrl && (k == 'C' || k == 'V' || k == 'X' || k == 'A' || k == 'Z' ||
+                                    k == VK_INSERT || k == VK_LEFT || k == VK_RIGHT ||
+                                    k == VK_BACK || k == VK_DELETE)) ||
+                          (shift && (k == VK_INSERT || k == VK_DELETE));
+            }
+        }
+        if (!editKey && MainFromRoot(root) && TranslateAcceleratorW(root, g_accel, &msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

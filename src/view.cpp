@@ -23,6 +23,8 @@ static const COLORREF kScrollThumb    = RGB(190, 196, 204);
 static const COLORREF kScrollThumbHot = RGB(150, 158, 168);
 static const COLORREF kBtnBg     = RGB(255, 255, 255);
 static const COLORREF kBtnBorder = RGB(208, 215, 222);
+static const COLORREF kFindBorder = RGB(31, 35, 40);           // 検索で見つかった所の枠（黒）
+static const COLORREF kFindCur    = RGB(0xFF, 0xD7, 0xE7);   // 今の一致の塗り（選択と同じピンク）
 static const COLORREF kTaskBorder = RGB(0xCC, 0xCC, 0xCC);
 static const COLORREF kTaskFill   = RGB(0xFF, 0xFF, 0xFF);
 
@@ -133,10 +135,18 @@ bool Document::Load(const std::wstring& p) {
     links.clear();
     codeBoxes.clear();
     hoverBox = copiedBox = -1;
+    findMatches.clear();   // 検索語は残し、組み直したときに探し直す
     contentHeight = 0;
     scrollY = 0;
     layoutWidth_ = -1;
     return true;
+}
+
+bool Document::ChangedOnDisk() const {
+    if (path.empty()) return false;
+    FILETIME now = GetMTime(path);
+    if (now.dwLowDateTime == 0 && now.dwHighDateTime == 0) return false;
+    return CompareFileTime(&now, &mtime) != 0;
 }
 
 bool Document::Reload() {
@@ -268,6 +278,7 @@ bool Document::EnsureLayout(HDC hdc, const Fonts& f, int width) {
     layoutWidth_ = width;
     layoutGen_ = f.gen;
     hasSel = false;   // 行の組み方が変わると選択位置がずれるため解除
+    if (!findQuery.empty()) RunFind();   // 検索の一致位置も作り直す
     return true;
 }
 
@@ -952,8 +963,19 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
             }
         }
 
-        // 選択範囲の背景
         int li = (int)(it - lines.begin());
+
+        // 検索で見つかった所（今の一致は濃く）
+        if (!findMatches.empty() && !ll.items.empty()) {
+            auto mi = std::lower_bound(findMatches.begin(), findMatches.end(), li,
+                [](const FindMatch& m, int line) { return m.e.line < line; });
+            for (; mi != findMatches.end() && mi->s.line <= li; ++mi) {
+                bool cur = (int)(mi - findMatches.begin()) == findCur;
+                PaintRange(hdc, f, li, top, mi->s, mi->e, cur);
+            }
+        }
+
+        // 選択範囲の背景
         if (sel && ll.kind == LineKind::TableRow && li >= selS.line && li <= selE.line) {
             // 表はセル内で折り返すので、塊ごとに選ばれた部分だけを塗る
             for (int ii = 0; ii < (int)ll.items.size(); ++ii) {
@@ -1289,4 +1311,175 @@ std::wstring Document::SelectedText() const {
         }
     }
     return out;
+}
+
+// ----------------------------------------------------------------------
+// 検索（Ctrl+F）
+// ----------------------------------------------------------------------
+
+// 表示されている文字を1本の文字列につなげて探す。行のつなぎ目は改行、語の間は空白、
+// 表のセルの間はタブとして扱う（行頭の・や番号、チェックボックスは探さない）。
+// 大文字と小文字は区別しない
+void Document::RunFind() {
+    findMatches.clear();
+    if (findQuery.empty()) { findCur = -1; return; }
+
+    std::wstring flat;
+    std::vector<TextPos> pos;     // flat の各文字の位置（区切りは直前の文字の終わり）
+    std::vector<bool> real;       // 実際の文字か（区切りなら false）
+    TextPos last{ 0, 0, 0 };
+    auto sep = [&](wchar_t c) {
+        flat += c;
+        pos.push_back(last);
+        real.push_back(false);
+    };
+    bool any = false;
+    for (int li = 0; li < (int)lines.size(); ++li) {
+        const LayoutLine& ll = lines[li];
+        bool lineStarted = false;
+        int prevCell = -1;
+        for (int ii = 0; ii < (int)ll.items.size(); ++ii) {
+            const LayoutItem& it = ll.items[ii];
+            if (it.flags & IF_PREFIX) continue;
+            if (any) {
+                if (!lineStarted) {
+                    if (ll.kind == LineKind::Text && ll.softWrap) { if (it.spaceBefore) sep(L' '); }
+                    else sep(L'\n');
+                } else if (ll.kind == LineKind::TableRow && it.cell != prevCell) {
+                    sep(L'\t');
+                } else if (it.spaceBefore) {
+                    sep(L' ');
+                }
+            }
+            lineStarted = true;
+            prevCell = it.cell;
+            any = true;
+            for (int ch = 0; ch < (int)it.text.size(); ++ch) {
+                flat += it.text[ch];
+                pos.push_back({ li, ii, ch });
+                real.push_back(true);
+            }
+            last = { li, ii, (int)it.text.size() };
+        }
+    }
+
+    std::wstring q = findQuery;
+    if (!flat.empty()) CharLowerBuffW(&flat[0], (DWORD)flat.size());
+    CharLowerBuffW(&q[0], (DWORD)q.size());
+
+    for (size_t at = flat.find(q); at != std::wstring::npos; at = flat.find(q, at + q.size())) {
+        size_t a = at, b = at + q.size();
+        while (a < b && !real[a]) a++;          // 先頭・末尾の区切りは強調しない
+        while (b > a && !real[b - 1]) b--;
+        if (a >= b) continue;
+        TextPos e = pos[b - 1];
+        e.ch++;
+        findMatches.push_back({ pos[a], e });
+    }
+    if (findMatches.empty()) findCur = -1;
+    else findCur = std::min(std::max(findCur, 0), (int)findMatches.size() - 1);
+}
+
+void Document::SetFind(const std::wstring& query) {
+    findQuery = query;
+    findCur = 0;
+    RunFind();
+    // 今見ている位置より下で最初の一致から始める
+    for (int k = 0; k < (int)findMatches.size(); ++k) {
+        const LayoutLine& ll = lines[findMatches[k].s.line];
+        if (ll.y + ll.h > scrollY) { findCur = k; return; }
+    }
+}
+
+void Document::StepFind(int dir) {
+    int n = (int)findMatches.size();
+    if (n == 0) return;
+    findCur = ((findCur < 0 ? 0 : findCur + dir) % n + n) % n;
+}
+
+int Document::RevealFind(HDC hdc, int viewH) {
+    if (findCur < 0 || findCur >= (int)findMatches.size()) return scrollY;
+    const FindMatch& m = findMatches[findCur];
+    const LayoutLine& ls = lines[m.s.line];
+    const LayoutLine& le = lines[m.e.line];
+
+    // コードブロックの中なら、一致が見える位置まで横にスクロールする
+    if (ls.kind == LineKind::Code && ls.box >= 0) {
+        CodeBox& cb = codeBoxes[ls.box];
+        int x0 = XOf(hdc, m.s) + cb.scrollX;                     // スクロールしていないときの x
+        int x1 = (m.e.line == m.s.line ? XOf(hdc, m.e) : x0) + cb.scrollX;
+        int pad = (cb.x1 - cb.x0) / 4;
+        if (x0 - cb.scrollX < cb.x0 || x1 - cb.scrollX > cb.x1)
+            cb.scrollX = std::min(std::max(x0 - cb.x0 - pad, 0), cb.MaxScroll());
+    }
+
+    // 見えていなければ、画面の上から 1/3 あたりに来るようにする
+    int top = ls.y, bottom = le.y + le.h;
+    if (top >= scrollY && bottom <= scrollY + viewH) return scrollY;
+    return top - viewH / 3;
+}
+
+void Document::SelectCurrentFind() {
+    if (findCur < 0 || findCur >= (int)findMatches.size()) return;
+    selAnchor = findMatches[findCur].s;
+    selCaret = findMatches[findCur].e;
+    hasSel = true;
+}
+
+// 行 li のうち、s〜e の範囲を強調する（検索用）。同じ行で続いている部分は1つの四角にまとめ、
+// fill が true なら塗り、そのあと枠を描く（Sublime Text と同じ見た目）
+void Document::PaintRange(HDC hdc, const Fonts& f, int li, int top, const TextPos& s,
+                          const TextPos& e, bool fill) const {
+    const LayoutLine& ll = lines[li];
+    std::vector<RECT> rects;
+    int lastSub = -1, lastCell = -2;
+    for (int ii = 0; ii < (int)ll.items.size(); ++ii) {
+        const LayoutItem& item = ll.items[ii];
+        TextPos from = std::max(TextPos{ li, ii, 0 }, s);
+        TextPos to = std::min(TextPos{ li, ii, (int)item.text.size() }, e);
+        if (!(from < to)) continue;
+        int sx = XOf(hdc, from), ex = XOf(hdc, to);
+        // 次の塊も一致の中で、同じ行に並んでいれば、間の空白も含める
+        if (to.ch == (int)item.text.size() && ii + 1 < (int)ll.items.size() &&
+            SameRow(ll, ll.items[ii + 1], item) && TextPos{ li, ii + 1, 0 } < e)
+            ex = XOf(hdc, { li, ii + 1, 0 });
+        int by = top, bh = ll.h;
+        if (ll.kind == LineKind::TableRow) {
+            by = top + ll.padY + SubLine(ll, item) * ll.subH + f.S(2);
+            bh = ll.subH - f.S(4);
+        } else if (ll.kind == LineKind::Text) {
+            // 文字の高さ＋上下少しだけ（行間までは含めない）
+            by = top + item.dy - f.S(2);
+            bh = item.h + f.S(4);
+        } else {
+            by = top + f.S(1);
+            bh = ll.h - f.S(2);
+        }
+        if (ll.kind == LineKind::Code) {   // 横スクロールしたブロックの外にはみ出さない
+            sx = std::max(sx, ll.x0);
+            ex = std::min(ex, ll.x1);
+        }
+        if (ex <= sx) continue;
+        int sub = SubLine(ll, item);
+        if (!rects.empty() && sub == lastSub && item.cell == lastCell && rects.back().right >= sx) {
+            RECT& r = rects.back();
+            r.right = std::max<LONG>(r.right, ex);
+            r.top = std::min<LONG>(r.top, by);
+            r.bottom = std::max<LONG>(r.bottom, by + bh);
+        } else {
+            rects.push_back({ sx - f.S(1), by, ex + f.S(1), by + bh });
+        }
+        lastSub = sub;
+        lastCell = item.cell;
+    }
+
+    const int radius = f.S(5);
+    HPEN pen = CreatePen(PS_SOLID, std::max(1, f.S(1)), kFindBorder);
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+    HGDIOBJ oldBrush = SelectObject(hdc, fill ? GetStockObject(DC_BRUSH) : GetStockObject(NULL_BRUSH));
+    if (fill) SetDCBrushColor(hdc, kFindCur);
+    for (const RECT& r : rects) RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
+    SelectObject(hdc, oldBrush);
+    SelectObject(hdc, oldPen);
+    DeleteObject(pen);
 }
