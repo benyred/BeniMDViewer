@@ -1,0 +1,132 @@
+// 文書（タブ1枚分）のレイアウトと描画
+#pragma once
+#include <windows.h>
+#include <string>
+#include <vector>
+#include "markdown.h"
+
+// ウィンドウごとのフォント一式（DPI と拡大率に合わせて作る）
+struct Fonts {
+    int dpi = 96;
+    int basePx = 16;
+    int gen = 0;            // 作り直すたびに変わる番号（レイアウトの作り直し判定用）
+    HFONT normal = nullptr, bold = nullptr, italic = nullptr, boldItalic = nullptr;
+    HFONT code = nullptr;     // コードの英数字（Consolas）
+    HFONT codeJa = nullptr;   // コード中の日本語（BIZ UDゴシック など）
+    HFONT ui = nullptr;
+    HFONT heading[6] = {};
+
+    Fonts() = default;
+    Fonts(const Fonts&) = delete;
+    Fonts& operator=(const Fonts&) = delete;
+    ~Fonts() { Destroy(); }
+
+    void Create(int dpi, int basePx);
+    void Destroy();
+    int S(int v) const { return MulDiv(v, dpi, 96); }
+    HFONT Get(bool b, bool i) const {
+        return b ? (i ? boldItalic : bold) : (i ? italic : normal);
+    }
+};
+
+enum class LineKind { Text, Code, CodePad, HRule, ThinRule };
+
+enum ItemFlags : unsigned {
+    IF_CODE = 1, IF_LINK = 2, IF_STRIKE = 4, IF_MUTED = 8, IF_PREFIX = 16
+};
+
+struct LayoutItem {
+    int x = 0, w = 0;
+    int pad = 0;     // 塊の左端から文字の左端まで（インラインコードの余白）
+    int dy = 0;      // 行の上端から文字の上端まで
+    int asc = 0;     // フォントのアセント
+    int h = 0;       // フォントの高さ
+    std::wstring text;
+    HFONT font = nullptr;
+    unsigned flags = 0;
+    int link = -1;   // Document::links の添字
+    bool spaceBefore = false;  // 元の文章で直前に空白があったか（コピー時に復元）
+};
+
+struct LayoutLine {
+    int y = 0, h = 0;
+    LineKind kind = LineKind::Text;
+    int x0 = 0, x1 = 0;   // 背景や罫線の左右
+    int quoteX = -1;      // 引用の縦線の位置
+    int box = -1;            // コードブロックの行なら Document::codeBoxes の添字
+    bool softWrap = false;   // 折り返しで続いている行（コピー時に改行しない）
+    bool gapBefore = false;  // 直前に空行があった（コピー時に空行を入れる）
+    std::vector<LayoutItem> items;
+};
+
+// コードブロック1つ分の情報（座標は文書の上端基準）
+struct CodeBox {
+    int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+    int contentW = 0;       // 中身の幅（左右の余白込み）
+    int scrollX = 0;        // 横スクロール量
+    RECT copyBtn{};         // コピーボタン
+    RECT track{};           // 横スクロールバーの溝（スクロール不要なら空）
+    std::wstring text;      // コピー用の元テキスト
+    int ViewW() const { return x1 - x0; }
+    int MaxScroll() const { return contentW > ViewW() ? contentW - ViewW() : 0; }
+    bool Scrollable() const { return MaxScroll() > 0; }
+};
+
+// 文書中の文字位置（行・塊・文字）
+struct TextPos {
+    int line = 0, item = 0, ch = 0;
+    bool operator<(const TextPos& o) const {
+        if (line != o.line) return line < o.line;
+        if (item != o.item) return item < o.item;
+        return ch < o.ch;
+    }
+    bool operator==(const TextPos& o) const {
+        return line == o.line && item == o.item && ch == o.ch;
+    }
+};
+
+class Document {
+public:
+    std::wstring path;
+    std::wstring title;
+    std::vector<Block> blocks;
+    std::vector<std::wstring> links;
+    std::vector<LayoutLine> lines;
+    std::vector<CodeBox> codeBoxes;
+    int hoverBox = -1;      // マウスが乗っているコードブロック（コピーボタンを出す）
+    int copiedBox = -1;     // 「コピーしました」を表示中のコードブロック
+    int contentHeight = 0;
+    int scrollY = 0;
+    FILETIME mtime{};
+
+    bool Load(const std::wstring& path);
+    bool Reload();
+    void InvalidateLayout() { layoutWidth_ = -1; }
+    // 幅かフォントが変わっていればレイアウトし直す。作り直したら true
+    bool EnsureLayout(HDC hdc, const Fonts& f, int width);
+    void Paint(HDC hdc, const Fonts& f, int width, int height) const;
+
+    // ---- 選択 ----
+    bool hasSel = false;
+    TextPos selAnchor, selCaret;
+    bool HasSelection() const { return hasSel && !(selAnchor == selCaret); }
+    void ClearSelection() { hasSel = false; }
+    // 表示座標（文書の上端からの y）を文字位置に変換
+    bool HitTest(HDC hdc, int x, int docY, TextPos* out) const;
+    int LinkAt(int x, int docY) const;     // その位置のリンク番号（なければ -1）
+    void SelectAll();
+    void SelectWordAt(const TextPos& p);
+    std::wstring SelectedText() const;
+
+    // ---- コードブロック ----
+    int CodeBoxAt(int x, int docY) const;          // その位置のブロック番号（なければ -1）
+    RECT ThumbRect(int box) const;                 // 横スクロールバーのつまみ（文書座標）
+    bool ScrollCodeBox(int box, int newScrollX);   // 変化したら true
+
+private:
+    int XOf(HDC hdc, const TextPos& p) const;
+    int LineAtY(int docY) const;
+    int layoutWidth_ = -1;
+    int layoutGen_ = -1;
+    void Build(HDC hdc, const Fonts& f, int width);
+};

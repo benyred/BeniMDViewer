@@ -1,0 +1,896 @@
+#include "view.h"
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <cwchar>
+#include <cwctype>
+
+// ----------------------------------------------------------------------
+// 配色
+// ----------------------------------------------------------------------
+
+static const COLORREF kBg        = RGB(255, 255, 255);
+static const COLORREF kText      = RGB(31, 35, 40);
+static const COLORREF kMuted     = RGB(89, 99, 110);
+static const COLORREF kLink      = RGB(0xE5, 0x0B, 0x60);
+static const COLORREF kCodeBg    = RGB(246, 248, 250);
+static const COLORREF kCodeSpan  = RGB(234, 238, 242);
+static const COLORREF kRule      = RGB(216, 222, 228);
+static const COLORREF kQuoteBar  = RGB(208, 215, 222);
+static const COLORREF kSelBg     = RGB(187, 214, 251);
+static const COLORREF kScrollTrack    = RGB(232, 235, 239);
+static const COLORREF kScrollThumb    = RGB(190, 196, 204);
+static const COLORREF kScrollThumbHot = RGB(150, 158, 168);
+static const COLORREF kBtnBg     = RGB(255, 255, 255);
+static const COLORREF kBtnBorder = RGB(208, 215, 222);
+static const COLORREF kBtnIcon   = RGB(89, 99, 110);
+static const COLORREF kBtnDone   = RGB(26, 127, 55);
+
+// ----------------------------------------------------------------------
+// フォント
+// ----------------------------------------------------------------------
+
+static int g_fontGen = 0;
+
+static int CALLBACK FontExistsProc(const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM lp) {
+    *(bool*)lp = true;
+    return 0;
+}
+
+static bool FontExists(const wchar_t* face) {
+    LOGFONTW lf = {};
+    lf.lfCharSet = DEFAULT_CHARSET;
+    wcsncpy_s(lf.lfFaceName, face, _TRUNCATE);
+    bool found = false;
+    HDC hdc = GetDC(nullptr);
+    EnumFontFamiliesExW(hdc, &lf, FontExistsProc, (LPARAM)&found, 0);
+    ReleaseDC(nullptr, hdc);
+    return found;
+}
+
+// コード中の日本語用フォント（英数字は ¥ 化を避けるため Consolas のまま）
+static const wchar_t* CodeJaFace() {
+    static const wchar_t* face = FontExists(L"BIZ UDGothic") ? L"BIZ UDGothic" : L"MS Gothic";
+    return face;
+}
+
+// Consolas に無い（日本語などの）文字か
+static bool NeedsJaFont(wchar_t c) {
+    return c >= 0x2E80;
+}
+
+static HFONT MakeFont(int px, int weight, bool italic, const wchar_t* face) {
+    return CreateFontW(-px, 0, 0, 0, weight, italic, FALSE, FALSE, DEFAULT_CHARSET,
+                       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                       DEFAULT_PITCH | FF_DONTCARE, face);
+}
+
+void Fonts::Destroy() {
+    HFONT* all[] = { &normal, &bold, &italic, &boldItalic, &code, &codeJa, &ui,
+                     &heading[0], &heading[1], &heading[2], &heading[3], &heading[4], &heading[5] };
+    for (HFONT* p : all) {
+        if (*p) { DeleteObject(*p); *p = nullptr; }
+    }
+}
+
+void Fonts::Create(int newDpi, int newBasePx) {
+    Destroy();
+    dpi = newDpi;
+    basePx = newBasePx;
+    gen = ++g_fontGen;
+
+    // Windows が UI に使っている書体（日本語環境なら Yu Gothic UI など）を本文にも使う
+    NONCLIENTMETRICSW ncm = { sizeof(ncm) };
+    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi);
+    const wchar_t* face = ncm.lfMessageFont.lfFaceName[0] ? ncm.lfMessageFont.lfFaceName : L"Segoe UI";
+    ui = CreateFontIndirectW(&ncm.lfMessageFont);
+
+    int px = S(basePx);
+    normal     = MakeFont(px, FW_NORMAL, false, face);
+    bold       = MakeFont(px, FW_BOLD, false, face);
+    italic     = MakeFont(px, FW_NORMAL, true, face);
+    boldItalic = MakeFont(px, FW_BOLD, true, face);
+    code       = MakeFont(MulDiv(px, 90, 100), FW_NORMAL, false, L"Consolas");
+    codeJa     = MakeFont(MulDiv(px, 90, 100), FW_NORMAL, false, CodeJaFace());
+
+    static const int scale[6] = { 200, 150, 125, 110, 100, 90 };
+    for (int i = 0; i < 6; ++i)
+        heading[i] = MakeFont(MulDiv(px, scale[i], 100), FW_BOLD, false, face);
+}
+
+// ----------------------------------------------------------------------
+// 文書の読み込み
+// ----------------------------------------------------------------------
+
+static FILETIME GetMTime(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) return fa.ftLastWriteTime;
+    return FILETIME{};
+}
+
+bool Document::Load(const std::wstring& p) {
+    bool ok = false;
+    std::wstring text = ReadTextFile(p, &ok);
+    if (!ok) return false;
+    path = p;
+    size_t slash = p.find_last_of(L"\\/");
+    title = (slash == std::wstring::npos) ? p : p.substr(slash + 1);
+    blocks = ParseMarkdown(text);
+    mtime = GetMTime(p);
+    lines.clear();
+    links.clear();
+    codeBoxes.clear();
+    hoverBox = copiedBox = -1;
+    contentHeight = 0;
+    scrollY = 0;
+    layoutWidth_ = -1;
+    return true;
+}
+
+bool Document::Reload() {
+    int keep = scrollY;
+    if (!Load(path)) return false;
+    scrollY = keep;   // スクロール位置はそのまま（はみ出しは呼び出し側で補正）
+    return true;
+}
+
+// ----------------------------------------------------------------------
+// 折り返し用のトークン分割
+// ----------------------------------------------------------------------
+
+namespace {
+
+struct Tok {
+    std::wstring text;
+    const InlineRun* run = nullptr;
+    bool spaceBefore = false;
+};
+
+// 1文字ずつ折り返してよい文字（かな・漢字・全角記号など）
+bool IsCJK(wchar_t c) {
+    return (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF) ||
+           (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) ||
+           (c >= 0xFF00 && c <= 0xFFEF);
+}
+
+// 行頭に来てはいけない文字（禁則）
+bool NoLineStart(wchar_t c) {
+    return wcschr(L"、。，．,.)）]］}｝」』】〕〉》！？!?ー…‥・：；"
+                  L"ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ々ゝゞヽヾ", c) != nullptr;
+}
+
+std::vector<Tok> Tokenize(const std::vector<InlineRun>& runs) {
+    std::vector<Tok> toks;
+    bool pendingSpace = false;
+    for (const InlineRun& r : runs) {
+        if (r.code) {
+            toks.push_back({ r.text, &r, pendingSpace });
+            pendingSpace = false;
+            continue;
+        }
+        std::wstring cur;
+        bool curSpace = false;
+        auto pushCur = [&]() {
+            if (!cur.empty()) { toks.push_back({ cur, &r, curSpace }); cur.clear(); }
+        };
+        for (wchar_t c : r.text) {
+            if (c == L' ' || c == L'\t') {
+                pushCur();
+                pendingSpace = true;
+                continue;
+            }
+            if (IsCJK(c)) {
+                pushCur();
+                if (NoLineStart(c) && !pendingSpace && !toks.empty() && toks.back().run == &r) {
+                    toks.back().text += c;   // 句読点などは前の文字にくっつける
+                } else {
+                    toks.push_back({ std::wstring(1, c), &r, pendingSpace });
+                }
+                pendingSpace = false;
+                continue;
+            }
+            if (cur.empty()) {
+                curSpace = pendingSpace;
+                pendingSpace = false;
+            }
+            cur += c;
+        }
+        pushCur();
+    }
+    return toks;
+}
+
+std::wstring ExpandTabs(const std::wstring& s) {
+    std::wstring out;
+    int col = 0;
+    for (wchar_t c : s) {
+        if (c == L'\t') {
+            int n = 4 - (col % 4);
+            out.append(n, L' ');
+            col += n;
+        } else {
+            out += c;
+            col++;
+        }
+    }
+    return out;
+}
+
+struct FM { int asc, desc, h; };
+
+} // namespace
+
+// ----------------------------------------------------------------------
+// レイアウト
+// ----------------------------------------------------------------------
+
+bool Document::EnsureLayout(HDC hdc, const Fonts& f, int width) {
+    if (width == layoutWidth_ && f.gen == layoutGen_) return false;
+    int oldHeight = contentHeight;
+    Build(hdc, f, width);
+    // 幅や文字サイズが変わっても、だいたい同じ場所を表示し続ける
+    if (oldHeight > 0 && contentHeight > 0)
+        scrollY = (int)((long long)scrollY * contentHeight / oldHeight);
+    layoutWidth_ = width;
+    layoutGen_ = f.gen;
+    hasSel = false;   // 行の組み方が変わると選択位置がずれるため解除
+    return true;
+}
+
+void Document::Build(HDC hdc, const Fonts& f, int width) {
+    lines.clear();
+    links.clear();
+    // 横スクロール位置は組み直しても引き継ぐ
+    std::vector<int> oldScroll;
+    for (const CodeBox& cb : codeBoxes) oldScroll.push_back(cb.scrollX);
+    codeBoxes.clear();
+    hoverBox = -1;
+
+    HGDIOBJ oldFont = SelectObject(hdc, f.normal);
+    HFONT selected = f.normal;
+    auto select = [&](HFONT h) {
+        if (h != selected) { SelectObject(hdc, h); selected = h; }
+    };
+
+    std::vector<std::pair<HFONT, FM>> fmCache;
+    auto fm = [&](HFONT h) -> FM {
+        for (auto& p : fmCache) if (p.first == h) return p.second;
+        select(h);
+        TEXTMETRICW tm;
+        GetTextMetricsW(hdc, &tm);
+        FM m{ tm.tmAscent, tm.tmDescent, tm.tmHeight };
+        fmCache.push_back({ h, m });
+        return m;
+    };
+    auto measure = [&](HFONT h, const std::wstring& s) -> int {
+        select(h);
+        SIZE sz{};
+        GetTextExtentPoint32W(hdc, s.c_str(), (int)s.size(), &sz);
+        return sz.cx;
+    };
+    auto linkIndex = [&](const std::wstring& url) -> int {
+        for (size_t i = 0; i < links.size(); ++i) if (links[i] == url) return (int)i;
+        links.push_back(url);
+        return (int)links.size() - 1;
+    };
+
+    // 本文の幅は読みやすい長さで頭打ちにして中央に置く
+    int margin = f.S(28);
+    int avail = std::min(width - 2 * margin, f.S(920));
+    if (avail < f.S(120)) avail = std::max(f.S(60), width - 2 * f.S(8));
+    int left = std::max(f.S(8), (width - avail) / 2);
+    int right = left + avail;
+    int y = f.S(24);
+
+    static const wchar_t* kBullets[3] = { L"•", L"◦", L"▪" };
+    bool gap = false;   // コピー時に空行を入れるべき区切りがあったか
+
+    for (const Block& b : blocks) {
+        switch (b.type) {
+        case BlockType::Blank:
+            y += f.S(10);
+            gap = true;
+            continue;
+
+        case BlockType::HRule: {
+            gap = true;
+            LayoutLine ll;
+            ll.kind = LineKind::HRule;
+            ll.y = y;
+            ll.h = f.S(26);
+            ll.x0 = left;
+            ll.x1 = right;
+            lines.push_back(std::move(ll));
+            y += f.S(26);
+            continue;
+        }
+
+        case BlockType::CodeBlock: {
+            FM cm = fm(f.code);
+            FM jm = fm(f.codeJa);
+            int cAsc = std::max(cm.asc, jm.asc);
+            int cDesc = std::max(cm.desc, jm.desc);
+            int lh = cAsc + cDesc + f.S(5);
+            int pad = f.S(10);
+            const int boxIndex = (int)codeBoxes.size();
+            CodeBox box;
+            box.x0 = left;
+            box.x1 = right;
+            for (size_t k = 0; k < b.codeLines.size(); ++k) {
+                if (k) box.text += L"\r\n";
+                box.text += b.codeLines[k];
+            }
+            int maxRight = left;
+
+            y += f.S(4);
+            box.y0 = y;
+            LayoutLine top;
+            top.kind = LineKind::CodePad;
+            top.y = y; top.h = pad; top.x0 = left; top.x1 = right;
+            top.box = boxIndex;
+            lines.push_back(top);
+            y += pad;
+            bool firstCode = true;
+            for (const std::wstring& cl : b.codeLines) {
+                LayoutLine ll;
+                ll.kind = LineKind::Code;
+                ll.y = y; ll.h = lh; ll.x0 = left; ll.x1 = right;
+                ll.box = boxIndex;
+                ll.gapBefore = firstCode;
+                firstCode = false;
+                // 英数字と日本語でフォントを分けて並べる（空行も1つの塊として残す）
+                std::wstring text = ExpandTabs(cl);
+                int cx = left + f.S(14);
+                size_t pos = 0;
+                do {
+                    bool ja = pos < text.size() && NeedsJaFont(text[pos]);
+                    size_t end = pos;
+                    while (end < text.size() && NeedsJaFont(text[end]) == ja) end++;
+                    LayoutItem it;
+                    it.text = text.substr(pos, end - pos);
+                    it.font = ja ? f.codeJa : f.code;
+                    FM m = ja ? jm : cm;
+                    it.x = cx;
+                    it.w = measure(it.font, it.text);
+                    it.asc = m.asc;
+                    it.h = m.h;
+                    it.dy = (lh - cAsc - cDesc) / 2 + cAsc - m.asc;
+                    cx += it.w;
+                    ll.items.push_back(std::move(it));
+                    pos = end;
+                } while (pos < text.size());
+                maxRight = std::max(maxRight, cx);
+                lines.push_back(std::move(ll));
+                y += lh;
+            }
+
+            // 横にはみ出すなら、下の余白を広げてスクロールバーを置く
+            box.contentW = maxRight - left + f.S(14);
+            int barH = f.S(6);
+            int bottomPad = box.Scrollable() ? pad + barH + f.S(4) : pad;
+            LayoutLine bottom = top;
+            bottom.y = y;
+            bottom.h = bottomPad;
+            lines.push_back(bottom);
+            y += bottomPad;
+            box.y1 = y;
+            if (box.Scrollable())
+                box.track = { left + f.S(6), y - barH - f.S(4), right - f.S(6), y - f.S(4) };
+
+            int bs = f.S(28);
+            box.copyBtn = { right - f.S(6) - bs, box.y0 + f.S(6), right - f.S(6), box.y0 + f.S(6) + bs };
+            if (boxIndex < (int)oldScroll.size()) box.scrollX = oldScroll[boxIndex];
+            box.scrollX = std::min(std::max(box.scrollX, 0), box.MaxScroll());
+            codeBoxes.push_back(std::move(box));
+
+            y += f.S(8);
+            gap = true;
+            continue;
+        }
+
+        default:
+            break;
+        }
+
+        // ---- 文字を含むブロック（見出し・段落・リスト・引用） ----
+        const bool heading = b.type == BlockType::Heading;
+        const int lvl = std::min(std::max(b.level, 1), 6);
+        HFONT baseFont = heading ? f.heading[lvl - 1] : f.normal;
+        int indent = left;
+        int quoteX = -1;
+        unsigned baseFlags = 0;
+        int spacing = heading ? f.S(8) : f.S(10);
+
+        if (heading && !lines.empty()) y += (lvl <= 2) ? f.S(18) : f.S(12);
+
+        LayoutLine cur;
+        cur.kind = LineKind::Text;
+        cur.gapBefore = gap;
+        gap = false;
+
+        if (b.type == BlockType::BulletItem || b.type == BlockType::OrderedItem) {
+            indent = left + f.S(26) * (b.indentLevel + 1);
+            std::wstring pf;
+            if (b.type == BlockType::BulletItem)
+                pf = b.marker.empty() ? kBullets[b.indentLevel % 3] : b.marker;
+            else
+                pf = b.marker;
+            LayoutItem it;
+            it.text = pf;
+            it.font = f.normal;
+            it.w = measure(f.normal, pf);
+            it.x = indent - it.w - f.S(7);
+            it.flags = IF_PREFIX;
+            cur.items.push_back(std::move(it));
+        } else if (b.type == BlockType::Quote) {
+            indent = left + f.S(20);
+            quoteX = left + f.S(2);
+            baseFlags |= IF_MUTED;
+        }
+        cur.quoteX = quoteX;
+
+        int x = indent;
+        bool lineHas = false;
+        const int spaceW = measure(f.normal, L" ");
+
+        // 行を確定する。wrapped は「次の行が折り返しの続きか」
+        auto finish = [&](bool wrapped) {
+            int asc = 0, desc = 0;
+            if (cur.items.empty()) {
+                FM m = fm(baseFont);
+                asc = m.asc;
+                desc = m.desc;
+            }
+            for (auto& it : cur.items) {
+                FM m = fm(it.font);
+                asc = std::max(asc, m.asc);
+                desc = std::max(desc, m.desc);
+            }
+            cur.y = y;
+            cur.h = asc + desc + spacing;
+            for (auto& it : cur.items) {
+                FM m = fm(it.font);
+                it.asc = m.asc;
+                it.h = m.h;
+                it.dy = spacing / 2 + asc - m.asc;
+            }
+            y += cur.h;
+            lines.push_back(std::move(cur));
+            cur = LayoutLine();
+            cur.kind = LineKind::Text;
+            cur.quoteX = quoteX;
+            cur.softWrap = wrapped;
+            x = indent;
+            lineHas = false;
+        };
+
+        std::vector<Tok> toks = Tokenize(b.runs);
+        for (const Tok& t : toks) {
+            const InlineRun& r = *t.run;
+            HFONT font = heading ? baseFont : f.Get(r.bold, r.italic);
+            if (r.code) {
+                bool ja = std::any_of(t.text.begin(), t.text.end(), NeedsJaFont);
+                font = ja ? f.codeJa : f.code;
+            }
+            unsigned flags = baseFlags | (r.code ? IF_CODE : 0) |
+                             (r.link ? IF_LINK : 0) | (r.strike ? IF_STRIKE : 0);
+            int link = r.link ? linkIndex(r.url) : -1;
+            int extra = r.code ? 2 * f.S(4) : 0;
+            std::wstring text = t.text;
+            bool space = t.spaceBefore;
+
+            auto place = [&](const std::wstring& s, int w, int sp) {
+                LayoutItem it;
+                it.x = x + sp;
+                it.w = w;
+                it.pad = extra / 2;
+                it.text = s;
+                it.font = font;
+                it.flags = flags;
+                it.link = link;
+                // 行頭記号（・や 1.）の直後は空白ありとしてコピーする
+                it.spaceBefore = space ||
+                    (!cur.items.empty() && (cur.items.back().flags & IF_PREFIX));
+                cur.items.push_back(std::move(it));
+                x += sp + w;
+                lineHas = true;
+            };
+
+            while (!text.empty()) {
+                int w = measure(font, text) + extra;
+                int sp = (space && lineHas) ? spaceW : 0;
+                if (lineHas && x + sp + w > right) {
+                    finish(true);
+                    sp = 0;
+                }
+                // 1語が1行に収まらない（長い URL など）ときは文字単位で切る
+                if (!lineHas && x + w > right && text.size() > 1) {
+                    select(font);
+                    int fit = 0;
+                    SIZE sz{};
+                    GetTextExtentExPointW(hdc, text.c_str(), (int)text.size(),
+                                          std::max(0, right - x - extra), &fit, nullptr, &sz);
+                    fit = std::min(std::max(fit, 1), (int)text.size() - 1);
+                    if (fit > 1 && IS_LOW_SURROGATE(text[fit])) fit--;
+                    std::wstring head = text.substr(0, fit);
+                    place(head, measure(font, head) + extra, 0);
+                    finish(true);
+                    text.erase(0, fit);
+                    space = false;
+                    continue;
+                }
+                place(text, w, sp);
+                text.clear();
+            }
+        }
+        if (lineHas || !cur.items.empty() || toks.empty()) finish(false);
+
+        if (heading) {
+            if (lvl <= 2) {
+                LayoutLine rl;
+                rl.kind = LineKind::ThinRule;
+                rl.y = y; rl.h = f.S(10); rl.x0 = left; rl.x1 = right;
+                lines.push_back(rl);
+                y += rl.h;
+            }
+            y += f.S(4);
+        }
+    }
+
+    contentHeight = y + f.S(48);
+    SelectObject(hdc, oldFont);
+}
+
+// ----------------------------------------------------------------------
+// 描画
+// ----------------------------------------------------------------------
+
+static void FillColor(HDC hdc, int l, int t, int r, int b, COLORREF c) {
+    RECT rc = { l, t, r, b };
+    SetDCBrushColor(hdc, c);
+    FillRect(hdc, &rc, (HBRUSH)GetStockObject(DC_BRUSH));
+}
+
+// コピーアイコン（ユーザー作の SVG\copy.svg。viewBox 32x32 の座標をそのまま使う）
+// 長方形だけでできているので、画像にせず、ピクセル境界にそろえて描く（どの拡大率でもぼやけない）
+static void DrawCopyIcon(HDC hdc, int x0, int y0, int n, COLORREF c) {
+    auto P = [n](double v) { return (int)std::lround(v * n / 32.0); };
+    const int t = std::max(1, P(2.37756));   // 線の太さ
+    // 手前の四角（枠）：7.22444〜31
+    int l = x0 + P(7.22444), tp = y0 + P(7.22444), r = x0 + P(31), b = y0 + P(31);
+    FillColor(hdc, l, tp, r, tp + t, c);
+    FillColor(hdc, l, b - t, r, b, c);
+    FillColor(hdc, l, tp, l + t, b, c);
+    FillColor(hdc, r - t, tp, r, b, c);
+    // 後ろの L 字：1〜24.77556
+    int a = x0 + P(1), e = x0 + P(24.77556), ay = y0 + P(1), ey = y0 + P(24.77556);
+    FillColor(hdc, a, ay, e, ay + t, c);
+    FillColor(hdc, a, ay, a + t, ey, c);
+}
+
+// コピーボタン（コピー後のチェックマークは、まだ仮の絵）
+static void DrawCopyButton(HDC hdc, const Fonts& f, RECT r, bool done) {
+    HPEN border = CreatePen(PS_SOLID, 1, kBtnBorder);
+    HGDIOBJ oldPen = SelectObject(hdc, border);
+    HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(DC_BRUSH));
+    SetDCBrushColor(hdc, kBtnBg);
+    RoundRect(hdc, r.left, r.top, r.right, r.bottom, f.S(6), f.S(6));
+
+    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    if (done) {
+        // チェックマーク
+        HPEN icon = CreatePen(PS_SOLID, std::max(1, f.S(1)), kBtnDone);
+        SelectObject(hdc, icon);
+        int s = f.S(6);
+        MoveToEx(hdc, cx - s, cy, nullptr);
+        LineTo(hdc, cx - s / 3, cy + s * 2 / 3);
+        LineTo(hdc, cx + s, cy - s * 2 / 3);
+        SelectObject(hdc, border);
+        DeleteObject(icon);
+    } else {
+        int n = f.S(16);
+        DrawCopyIcon(hdc, cx - n / 2, cy - n / 2, n, kLink);
+    }
+    SelectObject(hdc, oldPen);
+    SelectObject(hdc, oldBrush);
+    DeleteObject(border);
+}
+
+void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
+    FillColor(hdc, 0, 0, width, height, kBg);
+    SetBkMode(hdc, TRANSPARENT);
+    HGDIOBJ oldFont = SelectObject(hdc, f.normal);
+
+    // 表示範囲の最初の行を二分探索で探す
+    auto it = std::lower_bound(lines.begin(), lines.end(), scrollY,
+        [](const LayoutLine& l, int sy) { return l.y + l.h < sy; });
+
+    const int thin = std::max(1, f.S(1));
+    const bool sel = HasSelection();
+    TextPos selS = std::min(selAnchor, selCaret);
+    TextPos selE = std::max(selAnchor, selCaret);
+    for (; it != lines.end(); ++it) {
+        const LayoutLine& ll = *it;
+        int top = ll.y - scrollY;
+        if (top > height) break;
+
+        switch (ll.kind) {
+        case LineKind::Code:
+        case LineKind::CodePad:
+            FillColor(hdc, ll.x0, top, ll.x1, top + ll.h, kCodeBg);
+            break;
+        case LineKind::HRule:
+            FillColor(hdc, ll.x0, top + ll.h / 2 - thin, ll.x1, top + ll.h / 2 + thin, kRule);
+            break;
+        case LineKind::ThinRule:
+            FillColor(hdc, ll.x0, top + f.S(4), ll.x1, top + f.S(4) + thin, kRule);
+            break;
+        default:
+            break;
+        }
+
+        if (ll.quoteX >= 0)
+            FillColor(hdc, ll.quoteX, top, ll.quoteX + f.S(4), top + ll.h, kQuoteBar);
+
+        // インラインコードの背景（選択の反転より先に塗る）
+        for (const LayoutItem& item : ll.items) {
+            if (item.flags & IF_CODE) {
+                int ty = top + item.dy;
+                FillColor(hdc, item.x, ty - f.S(1), item.x + item.w, ty + item.h + f.S(1), kCodeSpan);
+            }
+        }
+
+        // 選択範囲の背景
+        int li = (int)(it - lines.begin());
+        if (sel && !ll.items.empty() && li >= selS.line && li <= selE.line) {
+            int sx = (li == selS.line) ? XOf(hdc, selS) : ll.items.front().x;
+            int ex = (li == selE.line) ? XOf(hdc, selE)
+                                       : XOf(hdc, { li, (int)ll.items.size() - 1,
+                                                    (int)ll.items.back().text.size() }) + f.S(6);
+            if (ll.kind == LineKind::Code) {   // 横スクロールしたブロックの外にはみ出さない
+                sx = std::max(sx, ll.x0);
+                ex = std::min(ex, ll.x1);
+            }
+            if (ex > sx) FillColor(hdc, sx, top, ex, top + ll.h, kSelBg);
+        }
+
+        for (size_t ii = 0; ii < ll.items.size(); ++ii) {
+            const LayoutItem& item = ll.items[ii];
+            SelectObject(hdc, item.font);
+            int ty = top + item.dy;
+
+            if (ll.kind == LineKind::Code) {
+                SetTextColor(hdc, kText);
+                RECT clip = { ll.x0, top, ll.x1, top + ll.h };
+                int sx = codeBoxes[ll.box].scrollX;
+                ExtTextOutW(hdc, item.x - sx, ty, ETO_CLIPPED, &clip,
+                            item.text.c_str(), (UINT)item.text.size(), nullptr);
+                continue;
+            }
+
+            int tx = item.x + item.pad;
+
+            COLORREF col = kText;
+            if (item.flags & IF_LINK) col = kLink;
+            else if (item.flags & (IF_MUTED | IF_PREFIX)) col = kMuted;
+            SetTextColor(hdc, col);
+            TextOutW(hdc, tx, ty, item.text.c_str(), (int)item.text.size());
+
+            if (item.flags & IF_LINK) {
+                // 同じリンクの次の語まで下線をつなげる
+                int ux = item.x + item.w;
+                if (ii + 1 < ll.items.size() && ll.items[ii + 1].link == item.link)
+                    ux = ll.items[ii + 1].x;
+                FillColor(hdc, item.x, ty + item.asc + thin, ux, ty + item.asc + 2 * thin, kLink);
+            }
+            if (item.flags & IF_STRIKE) {
+                int sy = ty + item.asc * 6 / 10;
+                FillColor(hdc, item.x, sy, item.x + item.w, sy + thin, col);
+            }
+        }
+    }
+
+    // コードブロックの横スクロールバーとコピーボタン
+    for (int bi = 0; bi < (int)codeBoxes.size(); ++bi) {
+        const CodeBox& cb = codeBoxes[bi];
+        if (cb.y1 < scrollY || cb.y0 > scrollY + height) continue;
+        if (cb.Scrollable()) {
+            RECT t = cb.track;
+            OffsetRect(&t, 0, -scrollY);
+            FillColor(hdc, t.left, t.top, t.right, t.bottom, kScrollTrack);
+            RECT th = ThumbRect(bi);
+            OffsetRect(&th, 0, -scrollY);
+            FillColor(hdc, th.left, th.top, th.right, th.bottom,
+                      bi == hoverBox ? kScrollThumbHot : kScrollThumb);
+        }
+        if (bi == hoverBox || bi == copiedBox) {
+            RECT r = cb.copyBtn;
+            OffsetRect(&r, 0, -scrollY);
+            DrawCopyButton(hdc, f, r, bi == copiedBox);
+        }
+    }
+    SelectObject(hdc, oldFont);
+}
+
+// ----------------------------------------------------------------------
+// 選択とコピー
+// ----------------------------------------------------------------------
+
+// docY を含む行（無ければその下の最初の行）の番号
+int Document::LineAtY(int docY) const {
+    auto it = std::lower_bound(lines.begin(), lines.end(), docY,
+        [](const LayoutLine& l, int yy) { return l.y + l.h <= yy; });
+    return (int)(it - lines.begin());
+}
+
+int Document::XOf(HDC hdc, const TextPos& p) const {
+    const LayoutLine& ll = lines[p.line];
+    const LayoutItem& it = ll.items[p.item];
+    int shift = ll.box >= 0 ? codeBoxes[ll.box].scrollX : 0;   // 横スクロール分
+    if (p.ch <= 0) return it.x - shift;
+    if (p.ch >= (int)it.text.size()) return it.x + it.w - shift;
+    SelectObject(hdc, it.font);
+    SIZE sz{};
+    GetTextExtentPoint32W(hdc, it.text.c_str(), p.ch, &sz);
+    return it.x + it.pad + sz.cx - shift;
+}
+
+int Document::CodeBoxAt(int x, int docY) const {
+    for (int i = 0; i < (int)codeBoxes.size(); ++i) {
+        const CodeBox& cb = codeBoxes[i];
+        if (x >= cb.x0 && x < cb.x1 && docY >= cb.y0 && docY < cb.y1) return i;
+    }
+    return -1;
+}
+
+RECT Document::ThumbRect(int box) const {
+    const CodeBox& cb = codeBoxes[box];
+    RECT t = cb.track;
+    if (!cb.Scrollable()) return t;
+    int trackW = t.right - t.left;
+    int thumbW = std::max((int)(t.bottom - t.top) * 4,
+                          (int)((long long)trackW * cb.ViewW() / cb.contentW));
+    int range = trackW - thumbW;
+    int x = t.left + (int)((long long)range * cb.scrollX / cb.MaxScroll());
+    return { x, t.top, x + thumbW, t.bottom };
+}
+
+bool Document::ScrollCodeBox(int box, int newScrollX) {
+    if (box < 0 || box >= (int)codeBoxes.size()) return false;
+    CodeBox& cb = codeBoxes[box];
+    int v = std::min(std::max(newScrollX, 0), cb.MaxScroll());
+    if (v == cb.scrollX) return false;
+    cb.scrollX = v;
+    return true;
+}
+
+bool Document::HitTest(HDC hdc, int x, int docY, TextPos* out) const {
+    int n = (int)lines.size();
+    int li = LineAtY(docY);
+    // 文字の無い行（罫線や余白）なら下の行へ、末尾を越えたら最後の行の終わりへ
+    while (li < n && lines[li].items.empty()) li++;
+    if (li >= n) {
+        li = n - 1;
+        while (li >= 0 && lines[li].items.empty()) li--;
+        if (li < 0) return false;
+        const auto& items = lines[li].items;
+        *out = { li, (int)items.size() - 1, (int)items.back().text.size() };
+        return true;
+    }
+
+    const auto& items = lines[li].items;
+    if (lines[li].box >= 0) x += codeBoxes[lines[li].box].scrollX;   // 横スクロール分
+    for (int ii = 0; ii < (int)items.size(); ++ii) {
+        const LayoutItem& it = items[ii];
+        if (x >= it.x + it.w) continue;
+        if (x <= it.x + it.pad) { *out = { li, ii, 0 }; return true; }
+        // 文字ごとの累積幅から、近い方の文字境界を選ぶ
+        int len = (int)it.text.size();
+        std::vector<int> dx(len);
+        int fit = 0;
+        SIZE sz{};
+        SelectObject(hdc, it.font);
+        GetTextExtentExPointW(hdc, it.text.c_str(), len, INT_MAX, &fit, dx.data(), &sz);
+        int rel = x - (it.x + it.pad);
+        int ch = len;
+        for (int i = 0; i < len; ++i) {
+            int prev = i ? dx[i - 1] : 0;
+            if (rel < (prev + dx[i]) / 2) { ch = i; break; }
+        }
+        if (ch > 0 && ch < len && IS_LOW_SURROGATE(it.text[ch])) ch--;
+        *out = { li, ii, ch };
+        return true;
+    }
+    *out = { li, (int)items.size() - 1, (int)items.back().text.size() };
+    return true;
+}
+
+int Document::LinkAt(int x, int docY) const {
+    int li = LineAtY(docY);
+    if (li >= (int)lines.size() || docY < lines[li].y) return -1;
+    for (const LayoutItem& it : lines[li].items)
+        if (it.link >= 0 && x >= it.x && x < it.x + it.w) return it.link;
+    return -1;
+}
+
+void Document::SelectAll() {
+    int first = -1, last = -1;
+    for (int i = 0; i < (int)lines.size(); ++i) {
+        if (lines[i].items.empty()) continue;
+        if (first < 0) first = i;
+        last = i;
+    }
+    if (first < 0) { hasSel = false; return; }
+    selAnchor = { first, 0, 0 };
+    const auto& items = lines[last].items;
+    selCaret = { last, (int)items.size() - 1, (int)items.back().text.size() };
+    hasSel = true;
+}
+
+static bool IsWordCh(wchar_t c) {
+    return iswalnum(c) || c == L'_' || (c >= 0x80 && !IsCJK(c));
+}
+
+void Document::SelectWordAt(const TextPos& p) {
+    const auto& items = lines[p.line].items;
+    const LayoutItem& it = items[p.item];
+    const std::wstring& t = it.text;
+    if (t.empty()) return;
+    int ch = std::min(p.ch, (int)t.size() - 1);
+
+    if (IsCJK(t[ch]) && !(it.flags & IF_CODE)) {
+        // 日本語は、空白で区切られずに続いている文字の塊ごと選ぶ
+        int l = p.item, r = p.item;
+        while (l > 0 && !items[l].spaceBefore && !(items[l - 1].flags & IF_PREFIX) &&
+               IsCJK(items[l - 1].text[0]))
+            l--;
+        while (r + 1 < (int)items.size() && !items[r + 1].spaceBefore && IsCJK(items[r + 1].text[0]))
+            r++;
+        selAnchor = { p.line, l, 0 };
+        selCaret = { p.line, r, (int)items[r].text.size() };
+    } else {
+        // 英数字は単語の範囲（記号なら同じ記号の連続）
+        bool word = IsWordCh(t[ch]);
+        int l = ch, r = ch + 1;
+        while (l > 0 && (word ? IsWordCh(t[l - 1]) : t[l - 1] == t[ch])) l--;
+        while (r < (int)t.size() && (word ? IsWordCh(t[r]) : t[r] == t[ch])) r++;
+        selAnchor = { p.line, p.item, l };
+        selCaret = { p.line, p.item, r };
+    }
+    hasSel = true;
+}
+
+std::wstring Document::SelectedText() const {
+    if (!HasSelection()) return L"";
+    TextPos s = std::min(selAnchor, selCaret);
+    TextPos e = std::max(selAnchor, selCaret);
+    std::wstring out;
+    for (int li = s.line; li <= e.line && li < (int)lines.size(); ++li) {
+        const LayoutLine& ll = lines[li];
+        if (ll.items.empty()) continue;
+        bool lineStarted = false;
+        for (int ii = 0; ii < (int)ll.items.size(); ++ii) {
+            TextPos p0{ li, ii, 0 };
+            TextPos p1{ li, ii, (int)ll.items[ii].text.size() };
+            TextPos from = std::max(p0, s);
+            TextPos to = std::min(p1, e);
+            if (!(from < to)) continue;
+            const LayoutItem& it = ll.items[ii];
+            if (!lineStarted) {
+                if (!out.empty()) {
+                    if (ll.softWrap) {
+                        if (it.spaceBefore) out += L' ';
+                    } else {
+                        out += L"\r\n";
+                        if (ll.gapBefore) out += L"\r\n";
+                    }
+                }
+                lineStarted = true;
+            } else if (it.spaceBefore) {
+                out += L' ';
+            }
+            out.append(it.text, from.ch, to.ch - from.ch);
+        }
+    }
+    return out;
+}

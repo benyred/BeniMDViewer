@@ -1,0 +1,3 @@
+# cmd は LF だけの .bat を読み違えることがあるので CRLF に固定
+*.bat text eol=crlf
+*.ico binary

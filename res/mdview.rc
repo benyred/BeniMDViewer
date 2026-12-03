@@ -1,0 +1,2 @@
+// mdview のリソース（アプリアイコン。res\mdview.ico は tools\make-icon.ps1 で作る）
+1 ICON "mdview.ico"

@@ -1,0 +1,2 @@
+# ビルドの出力（build.bat が作る exe / obj / res）
+build/
