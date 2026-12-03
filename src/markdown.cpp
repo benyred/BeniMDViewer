@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <cwctype>
 #include <cwchar>
+#include <algorithm>
 
 // ----------------------------------------------------------------------
 // ファイル読み込み
@@ -158,6 +159,277 @@ static void AppendStyled(std::vector<InlineRun>& out, std::vector<InlineRun> inn
     }
 }
 
+// ----------------------------------------------------------------------
+// 数式（TeX）を読みやすい文字に置き換える
+// 組版はしない。よく使う記号を文字に、簡単な上付き・下付きを ² ₁ などに、
+// \frac{a}{b} を a/b に、\sqrt{x} を √x にする。知らない命令は元の書き方のまま残す
+// ----------------------------------------------------------------------
+
+namespace {
+
+struct TexSym { const wchar_t* name; const wchar_t* text; };
+
+const TexSym kTexSyms[] = {
+    // ギリシャ文字
+    { L"alpha", L"α" }, { L"beta", L"β" }, { L"gamma", L"γ" }, { L"delta", L"δ" },
+    { L"epsilon", L"ϵ" }, { L"varepsilon", L"ε" }, { L"zeta", L"ζ" }, { L"eta", L"η" },
+    { L"theta", L"θ" }, { L"vartheta", L"ϑ" }, { L"iota", L"ι" }, { L"kappa", L"κ" },
+    { L"lambda", L"λ" }, { L"mu", L"μ" }, { L"nu", L"ν" }, { L"xi", L"ξ" }, { L"omicron", L"ο" },
+    { L"pi", L"π" }, { L"varpi", L"ϖ" }, { L"rho", L"ρ" }, { L"varrho", L"ϱ" },
+    { L"sigma", L"σ" }, { L"varsigma", L"ς" }, { L"tau", L"τ" }, { L"upsilon", L"υ" },
+    { L"phi", L"ϕ" }, { L"varphi", L"φ" }, { L"chi", L"χ" }, { L"psi", L"ψ" }, { L"omega", L"ω" },
+    { L"Gamma", L"Γ" }, { L"Delta", L"Δ" }, { L"Theta", L"Θ" }, { L"Lambda", L"Λ" },
+    { L"Xi", L"Ξ" }, { L"Pi", L"Π" }, { L"Sigma", L"Σ" }, { L"Upsilon", L"Υ" },
+    { L"Phi", L"Φ" }, { L"Psi", L"Ψ" }, { L"Omega", L"Ω" },
+    // 演算子
+    { L"pm", L"±" }, { L"mp", L"∓" }, { L"times", L"×" }, { L"div", L"÷" }, { L"cdot", L"·" },
+    { L"ast", L"∗" }, { L"star", L"⋆" }, { L"circ", L"∘" }, { L"bullet", L"∙" },
+    { L"oplus", L"⊕" }, { L"ominus", L"⊖" }, { L"otimes", L"⊗" }, { L"odot", L"⊙" },
+    { L"cap", L"∩" }, { L"cup", L"∪" }, { L"wedge", L"∧" }, { L"land", L"∧" },
+    { L"vee", L"∨" }, { L"lor", L"∨" }, { L"setminus", L"∖" },
+    // 大きな演算子
+    { L"sum", L"∑" }, { L"prod", L"∏" }, { L"coprod", L"∐" }, { L"int", L"∫" },
+    { L"iint", L"∬" }, { L"iiint", L"∭" }, { L"oint", L"∮" },
+    { L"bigcup", L"⋃" }, { L"bigcap", L"⋂" }, { L"bigoplus", L"⨁" }, { L"bigotimes", L"⨂" },
+    // 関係
+    { L"leq", L"≤" }, { L"le", L"≤" }, { L"geq", L"≥" }, { L"ge", L"≥" },
+    { L"neq", L"≠" }, { L"ne", L"≠" }, { L"approx", L"≈" }, { L"equiv", L"≡" },
+    { L"sim", L"∼" }, { L"simeq", L"≃" }, { L"cong", L"≅" }, { L"propto", L"∝" },
+    { L"ll", L"≪" }, { L"gg", L"≫" }, { L"prec", L"≺" }, { L"succ", L"≻" },
+    { L"in", L"∈" }, { L"notin", L"∉" }, { L"ni", L"∋" },
+    { L"subset", L"⊂" }, { L"supset", L"⊃" }, { L"subseteq", L"⊆" }, { L"supseteq", L"⊇" },
+    { L"perp", L"⊥" }, { L"parallel", L"∥" }, { L"mid", L"∣" }, { L"models", L"⊨" },
+    { L"vdash", L"⊢" }, { L"coloneqq", L"≔" }, { L"doteq", L"≐" },
+    // 矢印
+    { L"to", L"→" }, { L"rightarrow", L"→" }, { L"leftarrow", L"←" }, { L"gets", L"←" },
+    { L"leftrightarrow", L"↔" }, { L"Rightarrow", L"⇒" }, { L"Leftarrow", L"⇐" },
+    { L"Leftrightarrow", L"⇔" }, { L"iff", L"⇔" }, { L"implies", L"⇒" },
+    { L"longrightarrow", L"⟶" }, { L"longleftarrow", L"⟵" }, { L"Longrightarrow", L"⟹" },
+    { L"mapsto", L"↦" }, { L"uparrow", L"↑" }, { L"downarrow", L"↓" },
+    { L"Uparrow", L"⇑" }, { L"Downarrow", L"⇓" }, { L"nearrow", L"↗" }, { L"searrow", L"↘" },
+    // その他
+    { L"infty", L"∞" }, { L"partial", L"∂" }, { L"nabla", L"∇" }, { L"forall", L"∀" },
+    { L"exists", L"∃" }, { L"nexists", L"∄" }, { L"emptyset", L"∅" }, { L"varnothing", L"∅" },
+    { L"neg", L"¬" }, { L"lnot", L"¬" }, { L"angle", L"∠" }, { L"triangle", L"△" },
+    { L"degree", L"°" }, { L"prime", L"′" }, { L"hbar", L"ℏ" }, { L"ell", L"ℓ" },
+    { L"Re", L"ℜ" }, { L"Im", L"ℑ" }, { L"aleph", L"ℵ" }, { L"therefore", L"∴" },
+    { L"because", L"∵" }, { L"dots", L"…" }, { L"ldots", L"…" }, { L"cdots", L"⋯" },
+    { L"vdots", L"⋮" }, { L"ddots", L"⋱" }, { L"top", L"⊤" }, { L"bot", L"⊥" },
+    { L"langle", L"⟨" }, { L"rangle", L"⟩" }, { L"lceil", L"⌈" }, { L"rceil", L"⌉" },
+    { L"lfloor", L"⌊" }, { L"rfloor", L"⌋" }, { L"lvert", L"|" }, { L"rvert", L"|" },
+    { L"vert", L"|" }, { L"Vert", L"‖" }, { L"lVert", L"‖" }, { L"rVert", L"‖" },
+    { L"backslash", L"\\" },
+    // 関数名（そのまま文字で出す）
+    { L"sin", L"sin" }, { L"cos", L"cos" }, { L"tan", L"tan" }, { L"log", L"log" },
+    { L"ln", L"ln" }, { L"exp", L"exp" }, { L"lim", L"lim" }, { L"max", L"max" },
+    { L"min", L"min" }, { L"sup", L"sup" }, { L"inf", L"inf" }, { L"det", L"det" },
+    { L"arg", L"arg" }, { L"deg", L"deg" }, { L"dim", L"dim" }, { L"gcd", L"gcd" },
+    { L"sinh", L"sinh" }, { L"cosh", L"cosh" }, { L"tanh", L"tanh" }, { L"arcsin", L"arcsin" },
+    { L"arccos", L"arccos" }, { L"arctan", L"arctan" }, { L"mod", L"mod" }, { L"bmod", L"mod" },
+    // 空白
+    { L"quad", L"  " }, { L"qquad", L"    " },
+};
+
+// 上付き・下付きにできる文字
+// （できない文字なら 0）
+wchar_t SupOf(wchar_t c) {
+    static const wchar_t d[] = L"⁰¹²³⁴⁵⁶⁷⁸⁹";
+    if (c >= L'0' && c <= L'9') return d[c - L'0'];
+    switch (c) {
+    case L'+': return L'⁺'; case L'-': return L'⁻'; case L'=': return L'⁼';
+    case L'(': return L'⁽'; case L')': return L'⁾'; case L'n': return L'ⁿ'; case L'i': return L'ⁱ';
+    case L'′': return L'′';
+    }
+    return 0;
+}
+wchar_t SubOf(wchar_t c) {
+    static const wchar_t d[] = L"₀₁₂₃₄₅₆₇₈₉";
+    if (c >= L'0' && c <= L'9') return d[c - L'0'];
+    switch (c) {
+    case L'+': return L'₊'; case L'-': return L'₋'; case L'=': return L'₌';
+    case L'(': return L'₍'; case L')': return L'₎';
+    }
+    return 0;
+}
+
+std::wstring TexConvert(const std::wstring& s, size_t& i, bool oneArg);
+
+// 次の引数を1つ読む：{...}、\命令、または1文字
+std::wstring TexArg(const std::wstring& s, size_t& i) {
+    while (i < s.size() && s[i] == L' ') i++;
+    if (i >= s.size()) return L"";
+    return TexConvert(s, i, true);
+}
+
+// 引数を [...] で読む（\sqrt[3]{x} の 3）
+bool TexOptArg(const std::wstring& s, size_t& i, std::wstring* out) {
+    size_t k = i;
+    while (k < s.size() && s[k] == L' ') k++;
+    if (k >= s.size() || s[k] != L'[') return false;
+    size_t e = s.find(L']', k);
+    if (e == std::wstring::npos) return false;
+    size_t p = 0;
+    std::wstring inner = s.substr(k + 1, e - k - 1);
+    *out = TexConvert(inner, p, false);
+    i = e + 1;
+    return true;
+}
+
+// 2文字以上で、記号を含むなら括弧でくくる（a/b や √x の見た目を崩さないため）
+std::wstring TexWrap(const std::wstring& t) {
+    if (t.size() <= 1) return t;
+    bool simple = std::all_of(t.begin(), t.end(), [](wchar_t c) {
+        return iswalnum(c) || c == L'.' || (c >= 0x370 && c <= 0x3FF);
+    });
+    return simple ? t : L"(" + t + L")";
+}
+
+std::wstring TexScript(const std::wstring& arg, bool sup) {
+    std::wstring out;
+    for (wchar_t c : arg) {
+        wchar_t m = sup ? SupOf(c) : SubOf(c);
+        if (!m) {   // 置き換えられない文字があれば ^(...) / _(...) の形で残す
+            std::wstring a = arg.size() <= 1 ? arg : L"(" + arg + L")";
+            return (sup ? L"^" : L"_") + a;
+        }
+        out += m;
+    }
+    return out;
+}
+
+// s[i] から変換する。oneArg なら「引数1つ分」（{...} か1要素）だけ読む
+std::wstring TexConvert(const std::wstring& s, size_t& i, bool oneArg) {
+    std::wstring out;
+    const size_t n = s.size();
+    while (i < n) {
+        wchar_t c = s[i];
+        if (c == L'{') {
+            i++;
+            int depth = 1;
+            size_t start = i;
+            while (i < n && depth > 0) {
+                if (s[i] == L'\\' && i + 1 < n) { i += 2; continue; }
+                if (s[i] == L'{') depth++;
+                else if (s[i] == L'}') depth--;
+                i++;
+            }
+            size_t end = depth == 0 ? i - 1 : i;
+            std::wstring inner = s.substr(start, end - start);
+            size_t p = 0;
+            out += TexConvert(inner, p, false);
+        } else if (c == L'}') {
+            i++;   // 対応しない閉じ括弧は捨てる
+        } else if (c == L'\\' && i + 1 < n && iswalpha(s[i + 1])) {
+            size_t k = i + 1;
+            while (k < n && iswalpha(s[k])) k++;
+            std::wstring name = s.substr(i + 1, k - i - 1);
+            i = k;
+            if (name == L"frac" || name == L"dfrac" || name == L"tfrac") {
+                std::wstring a = TexArg(s, i), b = TexArg(s, i);
+                out += TexWrap(a) + L"/" + TexWrap(b);
+            } else if (name == L"sqrt") {
+                std::wstring idx;
+                bool hasIdx = TexOptArg(s, i, &idx);
+                std::wstring x = TexArg(s, i);
+                if (hasIdx) out += TexScript(idx, true);
+                out += L"√" + TexWrap(x);
+            } else if (name == L"text" || name == L"textrm" || name == L"textbf" || name == L"textit" ||
+                       name == L"mathrm" || name == L"mathbf" || name == L"mathit" || name == L"mathsf" ||
+                       name == L"mathtt" || name == L"boldsymbol" || name == L"bm" || name == L"mbox" ||
+                       name == L"operatorname" || name == L"mathcal" || name == L"mathscr" ||
+                       name == L"mathfrak" || name == L"displaystyle" || name == L"textstyle") {
+                if (name != L"displaystyle" && name != L"textstyle") out += TexArg(s, i);
+            } else if (name == L"mathbb") {
+                std::wstring a = TexArg(s, i);
+                static const wchar_t* from = L"RNZQCPH";
+                static const wchar_t* to = L"ℝℕℤℚℂℙℍ";
+                for (wchar_t ch : a) {
+                    const wchar_t* p = wcschr(from, ch);
+                    out += p ? to[p - from] : ch;
+                }
+            } else if (name == L"left" || name == L"right" || name == L"bigl" || name == L"bigr" ||
+                       name == L"big" || name == L"Big" || name == L"Bigl" || name == L"Bigr" ||
+                       name == L"bigg" || name == L"Bigg") {
+                // 次の区切り文字だけ出す（\left. は何も出さない）
+                if (i < n && s[i] == L'.') i++;
+            } else if (name == L"begin" || name == L"end") {
+                TexArg(s, i);   // 環境名は出さない
+            } else if (name == L"hat" || name == L"bar" || name == L"vec" || name == L"dot" ||
+                       name == L"tilde" || name == L"overline" || name == L"underline") {
+                // 飾りは結合文字で付ける（1文字のときだけ。長いときは中身だけ）
+                std::wstring a = TexArg(s, i);
+                wchar_t mark = name == L"hat" ? 0x0302 : name == L"vec" ? 0x20D7 :
+                               name == L"dot" ? 0x0307 : name == L"tilde" ? 0x0303 : 0x0305;
+                out += a;
+                if (a.size() == 1) out += mark;
+            } else {
+                bool found = false;
+                for (const TexSym& sym : kTexSyms) {
+                    if (name == sym.name) { out += sym.text; found = true; break; }
+                }
+                if (!found) {
+                    // 知らない命令は、直後の {...} も含めて元の書き方のまま残す
+                    out += L"\\" + name;
+                    while (i < n && s[i] == L'{') {
+                        int depth = 0;
+                        size_t k = i;
+                        for (; k < n; ++k) {
+                            if (s[k] == L'{') depth++;
+                            else if (s[k] == L'}' && --depth == 0) break;
+                        }
+                        size_t p = 0;
+                        std::wstring inner = s.substr(i + 1, std::min(k, n) - i - 1);
+                        out += L"{" + TexConvert(inner, p, false) + L"}";
+                        i = std::min(k + 1, n);
+                    }
+                }
+            }
+        } else if (c == L'\\' && i + 1 < n) {
+            wchar_t d = s[i + 1];
+            i += 2;
+            if (d == L',' || d == L';' || d == L':' || d == L' ') out += L' ';
+            else if (d == L'!') {}
+            else if (d == L'\\') out += L"  ";   // 改行 → 空白
+            else if (d == L'|') out += L"‖";
+            else out += d;                       // \{ \} \% \$ \# \& \_
+        } else if (c == L'^' || c == L'_') {
+            i++;
+            std::wstring a = TexArg(s, i);
+            out += TexScript(a, c == L'^');
+        } else if (c == L'&') {
+            i++;
+            out += L' ';
+        } else if (c == L'~') {
+            i++;
+            out += L' ';
+        } else if (c == L'\'') {
+            i++;
+            out += L"′";
+        } else {
+            out += c;
+            i++;
+            if (IS_HIGH_SURROGATE(c) && i < n) out += s[i++];
+        }
+        if (oneArg) break;
+    }
+    return out;
+}
+
+} // namespace
+
+std::wstring TexToText(const std::wstring& tex) {
+    size_t i = 0;
+    std::wstring t = TexConvert(tex, i, false);
+    // 前後の空白と、連続した空白を詰める
+    std::wstring out;
+    for (wchar_t c : t) {
+        if (c == L' ' && (out.empty() || out.back() == L' ')) continue;
+        out += c;
+    }
+    while (!out.empty() && out.back() == L' ') out.pop_back();
+    return out;
+}
+
 std::vector<InlineRun> ParseInline(const std::wstring& s) {
     std::vector<InlineRun> runs;
     std::wstring buf;
@@ -176,10 +448,38 @@ std::vector<InlineRun> ParseInline(const std::wstring& s) {
         wchar_t c = s[i];
 
         // バックスラッシュによるエスケープ
-        if (c == L'\\' && i + 1 < n && wcschr(L"\\`*_{}[]()#+-.!|~<>", s[i + 1])) {
+        if (c == L'\\' && i + 1 < n && wcschr(L"\\`*_{}[]()#+-.!|~<>$", s[i + 1])) {
             buf += s[i + 1];
             i += 2;
             continue;
+        }
+
+        // 数式 $...$ / $$...$$（記号を文字に置き換え、コードと同じ見た目で出す）
+        // 金額の「$5 と $10」を数式と間違えないよう、$ の内側に空白が接していたら数式にしない
+        if (c == L'$') {
+            size_t open = (i + 1 < n && s[i + 1] == L'$') ? 2 : 1;
+            size_t a = i + open;
+            size_t e = std::wstring::npos;
+            if (a < n && s[a] != L' ' && s[a] != L'$') {
+                for (size_t k = a; k < n; ++k) {
+                    if (s[k] == L'\\') { k++; continue; }
+                    if (s[k] != L'$') continue;
+                    if (open == 2 ? (k + 1 < n && s[k + 1] == L'$') :
+                                    (s[k - 1] != L' ' && !(k + 1 < n && iswdigit(s[k + 1])))) {
+                        e = k;
+                    }
+                    break;
+                }
+            }
+            if (e != std::wstring::npos && e > a) {
+                flush();
+                InlineRun r;
+                r.text = TexToText(s.substr(a, e - a));
+                r.code = true;
+                runs.push_back(std::move(r));
+                i = e + open;
+                continue;
+            }
         }
 
         // `コード`（バッククォートの数を合わせる）
@@ -336,6 +636,51 @@ std::vector<InlineRun> ParseInline(const std::wstring& s) {
 // ブロック解析
 // ----------------------------------------------------------------------
 
+// 表の1行をセルに分ける。両端の | は省略可。\| と `...` の中の | は区切りにしない
+static std::vector<std::wstring> SplitTableRow(const std::wstring& line) {
+    std::wstring s = Trim(line);
+    if (!s.empty() && s[0] == L'|') s.erase(0, 1);
+    if (!s.empty() && s.back() == L'|' && !(s.size() >= 2 && s[s.size() - 2] == L'\\'))
+        s.pop_back();
+    std::vector<std::wstring> cells;
+    std::wstring cur;
+    bool inCode = false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        wchar_t c = s[i];
+        if (c == L'\\' && i + 1 < s.size() && s[i + 1] == L'|') {
+            cur += L'|';
+            i++;
+        } else if (c == L'`') {
+            inCode = !inCode;
+            cur += c;
+        } else if (c == L'|' && !inCode) {
+            cells.push_back(Trim(cur));
+            cur.clear();
+        } else {
+            cur += c;
+        }
+    }
+    cells.push_back(Trim(cur));
+    return cells;
+}
+
+// 区切り行（|---|:---:|---:|）なら列ごとの寄せを返す
+static bool ParseTableDelimiter(const std::wstring& line, std::vector<int>* aligns) {
+    if (line.find(L'-') == std::wstring::npos) return false;
+    if (line.find(L'|') == std::wstring::npos && line.find(L':') == std::wstring::npos)
+        return false;
+    aligns->clear();
+    for (const std::wstring& c : SplitTableRow(line)) {
+        if (c.empty()) return false;
+        bool l = c.front() == L':', r = c.back() == L':';
+        size_t a = l ? 1 : 0, e = c.size() - (r ? 1 : 0);
+        if (a >= e) return false;
+        for (size_t k = a; k < e; ++k) if (c[k] != L'-') return false;
+        aligns->push_back(l && r ? 1 : (r ? 2 : 0));
+    }
+    return true;
+}
+
 std::vector<Block> ParseMarkdown(const std::wstring& text) {
     std::vector<Block> blocks;
     std::vector<std::wstring> lines = SplitLines(text);
@@ -344,7 +689,8 @@ std::vector<Block> ParseMarkdown(const std::wstring& text) {
     wchar_t fenceCh = 0;
     size_t fenceLen = 0;
     bool inComment = false;
-    Block code;
+    bool inMath = false;
+    Block code, math;
 
     auto pushBlank = [&]() {
         if (!blocks.empty() && blocks.back().type != BlockType::Blank) {
@@ -354,7 +700,8 @@ std::vector<Block> ParseMarkdown(const std::wstring& text) {
         }
     };
 
-    for (const std::wstring& raw : lines) {
+    for (size_t li = 0; li < lines.size(); ++li) {
+        const std::wstring& raw = lines[li];
         std::wstring line = TrimRight(raw);
         size_t col = 0;
         size_t lead = LeadingIndent(line, &col);
@@ -383,6 +730,34 @@ std::vector<Block> ParseMarkdown(const std::wstring& text) {
             continue;
         }
 
+        // 数式ブロック $$ ... $$（1行でも複数行でもよい）。コードブロックと同じ枠で出す
+        if (inMath || content.rfind(L"$$", 0) == 0) {
+            std::wstring body = inMath ? content : content.substr(2);
+            size_t close = body.find(L"$$");
+            if (!inMath && close != std::wstring::npos && Trim(body.substr(close + 2)).size() > 0) {
+                // $$a$$ のあとに文章が続く行は段落として扱う（下の段落処理へ）
+            } else {
+                if (!inMath) {
+                    math = Block();
+                    math.type = BlockType::CodeBlock;
+                    math.lang = L"math";
+                    inMath = true;
+                }
+                std::wstring part = close == std::wstring::npos ? body : body.substr(0, close);
+                if (!Trim(part).empty()) {
+                    if (!math.copyText.empty()) math.copyText += L"\r\n";
+                    math.copyText += Trim(part);
+                    math.codeLines.push_back(TexToText(Trim(part)));
+                }
+                if (close != std::wstring::npos) {
+                    inMath = false;
+                    if (math.codeLines.empty()) math.codeLines.push_back(L"");
+                    blocks.push_back(std::move(math));
+                }
+                continue;
+            }
+        }
+
         // フェンスの開始 ``` / ~~~
         if (!content.empty() && (content[0] == L'`' || content[0] == L'~')) {
             size_t k = 0;
@@ -402,6 +777,34 @@ std::vector<Block> ParseMarkdown(const std::wstring& text) {
         if (content.empty()) {
             pushBlank();
             continue;
+        }
+
+        // 表（| で区切った行の次に |---|:---:| の区切り行）
+        if (col < 4 && content.find(L'|') != std::wstring::npos && li + 1 < lines.size()) {
+            std::vector<std::wstring> head = SplitTableRow(content);
+            std::vector<int> aligns;
+            if (ParseTableDelimiter(Trim(lines[li + 1]), &aligns) && aligns.size() == head.size()) {
+                Block b;
+                b.type = BlockType::Table;
+                b.aligns = aligns;
+                auto addRow = [&](std::vector<std::wstring> cells) {
+                    cells.resize(aligns.size());   // 足りないセルは空、多いセルは捨てる
+                    std::vector<std::vector<InlineRun>> row;
+                    for (auto& c : cells) row.push_back(ParseInline(c));
+                    b.rows.push_back(std::move(row));
+                };
+                addRow(head);
+                li++;
+                // 続く行：空行か、| を含まない行で終わる
+                while (li + 1 < lines.size()) {
+                    std::wstring next = Trim(lines[li + 1]);
+                    if (next.empty() || next.find(L'|') == std::wstring::npos) break;
+                    addRow(SplitTableRow(next));
+                    li++;
+                }
+                blocks.push_back(std::move(b));
+                continue;
+            }
         }
 
         // 下線形式の見出し（テキスト行の次に === / ---）
@@ -496,6 +899,7 @@ std::vector<Block> ParseMarkdown(const std::wstring& text) {
     }
 
     if (inCode) blocks.push_back(std::move(code)); // 閉じられていないフェンス
+    if (inMath && !math.codeLines.empty()) blocks.push_back(std::move(math));
 
     while (!blocks.empty() && blocks.back().type == BlockType::Blank) blocks.pop_back();
     return blocks;

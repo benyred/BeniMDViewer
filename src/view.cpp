@@ -17,14 +17,14 @@ static const COLORREF kCodeBg    = RGB(246, 248, 250);
 static const COLORREF kCodeSpan  = RGB(234, 238, 242);
 static const COLORREF kRule      = RGB(216, 222, 228);
 static const COLORREF kQuoteBar  = RGB(208, 215, 222);
-static const COLORREF kSelBg     = RGB(187, 214, 251);
+static const COLORREF kSelBg     = RGB(0xFF, 0xD7, 0xE7);   // 選択の背景（ユーザー指定）
 static const COLORREF kScrollTrack    = RGB(232, 235, 239);
 static const COLORREF kScrollThumb    = RGB(190, 196, 204);
 static const COLORREF kScrollThumbHot = RGB(150, 158, 168);
 static const COLORREF kBtnBg     = RGB(255, 255, 255);
 static const COLORREF kBtnBorder = RGB(208, 215, 222);
-static const COLORREF kBtnIcon   = RGB(89, 99, 110);
-static const COLORREF kBtnDone   = RGB(26, 127, 55);
+static const COLORREF kTaskBorder = RGB(0xCC, 0xCC, 0xCC);
+static const COLORREF kTaskFill   = RGB(0xFF, 0xFF, 0xFF);
 
 // ----------------------------------------------------------------------
 // フォント
@@ -71,6 +71,18 @@ void Fonts::Destroy() {
     for (HFONT* p : all) {
         if (*p) { DeleteObject(*p); *p = nullptr; }
     }
+    for (auto& p : latin) DeleteObject(p.second);
+    latin.clear();
+}
+
+HFONT Fonts::Latin(HFONT base) const {
+    for (auto& p : latin) if (p.first == base) return p.second;
+    LOGFONTW lf{};
+    GetObjectW(base, sizeof(lf), &lf);
+    wcscpy_s(lf.lfFaceName, L"Segoe UI");
+    HFONT h = CreateFontIndirectW(&lf);
+    latin.push_back({ base, h });
+    return h;
 }
 
 void Fonts::Create(int newDpi, int newBasePx) {
@@ -144,6 +156,8 @@ struct Tok {
     std::wstring text;
     const InlineRun* run = nullptr;
     bool spaceBefore = false;
+    // インラインコードを書体ごとに分けたとき、前後の余白を付ける端か
+    bool codeHead = true, codeTail = true;
 };
 
 // 1文字ずつ折り返してよい文字（かな・漢字・全角記号など）
@@ -164,7 +178,20 @@ std::vector<Tok> Tokenize(const std::vector<InlineRun>& runs) {
     bool pendingSpace = false;
     for (const InlineRun& r : runs) {
         if (r.code) {
-            toks.push_back({ r.text, &r, pendingSpace });
+            // 日本語とそれ以外で塊を分ける（日本語用の書体だと \ が ¥ に見えるため、英数字は Consolas で描く）
+            size_t pos = 0;
+            const size_t first = toks.size();
+            do {
+                bool ja = pos < r.text.size() && NeedsJaFont(r.text[pos]);
+                size_t end = pos;
+                while (end < r.text.size() && NeedsJaFont(r.text[end]) == ja) end++;
+                Tok t{ r.text.substr(pos, end - pos), &r, toks.size() == first && pendingSpace };
+                t.codeHead = toks.size() == first;
+                t.codeTail = false;
+                toks.push_back(std::move(t));
+                pos = end;
+            } while (pos < r.text.size());
+            toks.back().codeTail = true;
             pendingSpace = false;
             continue;
         }
@@ -177,6 +204,13 @@ std::vector<Tok> Tokenize(const std::vector<InlineRun>& runs) {
             if (c == L' ' || c == L'\t') {
                 pushCur();
                 pendingSpace = true;
+                continue;
+            }
+            if (c == L'\\') {
+                // \ は別の塊にする（日本語の書体だと ¥ に見えるので、英字の書体で描くため）
+                pushCur();
+                toks.push_back({ std::wstring(1, c), &r, pendingSpace });
+                pendingSpace = false;
                 continue;
             }
             if (IsCJK(c)) {
@@ -252,6 +286,23 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
         if (h != selected) { SelectObject(hdc, h); selected = h; }
     };
 
+    // コードの文字を日本語用フォントで描くか。日本語に加え、Consolas に無い記号
+    // （数式の ∀ ∈ ⊂ など）も、記号の多い日本語用フォントにまわす
+    std::vector<signed char> codeJaCache;
+    auto codeJa = [&](wchar_t c) -> bool {
+        if (NeedsJaFont(c)) return true;
+        if (c < 0x80) return false;
+        if (codeJaCache.empty()) codeJaCache.assign(0x2E80, -1);
+        signed char& v = codeJaCache[c];
+        if (v < 0) {
+            HGDIOBJ prev = SelectObject(hdc, f.code);   // 選んでいたフォントは戻す
+            WORD g = 0;
+            v = (GetGlyphIndicesW(hdc, &c, 1, &g, GGI_MARK_NONEXISTING_GLYPHS) == 1 && g == 0xFFFF) ? 1 : 0;
+            SelectObject(hdc, prev);
+        }
+        return v != 0;
+    };
+
     std::vector<std::pair<HFONT, FM>> fmCache;
     auto fm = [&](HFONT h) -> FM {
         for (auto& p : fmCache) if (p.first == h) return p.second;
@@ -262,6 +313,8 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
         fmCache.push_back({ h, m });
         return m;
     };
+    // インラインコードの左右の余白（書体ごとに分けた塊は、両端だけに付ける）
+    auto CodePad = [&](const Tok& t, bool head) { return (head ? t.codeHead : t.codeTail) ? f.S(4) : 0; };
     auto measure = [&](HFONT h, const std::wstring& s) -> int {
         select(h);
         SIZE sz{};
@@ -284,6 +337,193 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
 
     static const wchar_t* kBullets[3] = { L"•", L"◦", L"▪" };
     bool gap = false;   // コピー時に空行を入れるべき区切りがあったか
+
+    // ---- 表：列幅をウィンドウ幅に収め、はみ出す文章はセルの中で折り返す ----
+    auto LayoutTable = [&](const Block& b, bool gapBefore) {
+        const int n = (int)b.aligns.size();
+        if (n == 0 || b.rows.empty()) return;
+        const int padX = f.S(10), padY = f.S(5);
+        const int spaceW = measure(f.normal, L" ");
+
+        // 1行の高さは、使うフォントの中でいちばん大きいものにそろえる
+        int maxAsc = 0, maxDesc = 0;
+        for (HFONT h : { f.normal, f.bold, f.italic, f.boldItalic, f.code, f.codeJa }) {
+            FM m = fm(h);
+            maxAsc = std::max(maxAsc, m.asc);
+            maxDesc = std::max(maxDesc, m.desc);
+        }
+        const int lineGap = f.S(6);
+        const int subH = maxAsc + maxDesc + lineGap;
+
+        struct CellTok { std::wstring text; HFONT font; unsigned flags; int link; int extra; bool space; int padL; };
+        auto cellToks = [&](const std::vector<InlineRun>& runs, bool header) {
+            std::vector<CellTok> out;
+            for (const Tok& t : Tokenize(runs)) {
+                const InlineRun& r = *t.run;
+                HFONT font = f.Get(header || r.bold, r.italic);
+                if (r.code) {
+                    bool ja = std::any_of(t.text.begin(), t.text.end(), codeJa);
+                    font = ja ? f.codeJa : f.code;
+                } else if (t.text[0] == 0x5C) {
+                    font = f.Latin(font);
+                }
+                unsigned flags = (r.code ? IF_CODE : 0) | (r.link ? IF_LINK : 0) |
+                                 (r.strike ? IF_STRIKE : 0);
+                out.push_back({ t.text, font, flags, r.link ? linkIndex(r.url) : -1,
+                                r.code ? CodePad(t, true) + CodePad(t, false) : 0, t.spaceBefore,
+                                r.code ? CodePad(t, true) : 0 });
+            }
+            return out;
+        };
+
+        // 各セルの語に分け、列ごとの「最小幅（いちばん長い語）」と「1行で書いた幅」を求める
+        std::vector<std::vector<std::vector<CellTok>>> toks(b.rows.size());
+        std::vector<int> colMin(n, f.S(8)), colMax(n, f.S(8));
+        for (size_t r = 0; r < b.rows.size(); ++r) {
+            for (int c = 0; c < n; ++c) {
+                toks[r].push_back(cellToks(b.rows[r][c], r == 0));
+                int total = 0;
+                bool first = true;
+                for (const CellTok& t : toks[r][c]) {
+                    int w = measure(t.font, t.text) + t.extra;
+                    colMin[c] = std::max(colMin[c], w);
+                    total += w + ((t.space && !first) ? spaceW : 0);
+                    first = false;
+                }
+                colMax[c] = std::max(colMax[c], total);
+            }
+        }
+
+        // 列幅を決める。収まるなら1行の幅、収まらなければ最小幅に残りを配分する
+        const int inner = std::max(n * f.S(16), (right - left) - n * 2 * padX);
+        std::vector<int> colW(n);
+        long long sumMin = 0, sumMax = 0;
+        for (int c = 0; c < n; ++c) {
+            colMin[c] = std::min(colMin[c], std::max(f.S(16), inner / n));  // 長すぎる語は文字単位で切る
+            colMax[c] = std::max(colMax[c], colMin[c]);
+            sumMin += colMin[c];
+            sumMax += colMax[c];
+        }
+        if (sumMax <= inner || sumMin >= inner) {
+            for (int c = 0; c < n; ++c) colW[c] = sumMax <= inner ? colMax[c] : colMin[c];
+        } else {
+            // 短い列（1行の幅が均等割り以下）は折り返さずに確保し、残りを長い列で分ける
+            std::vector<bool> fixed(n, false);
+            int remain = inner, left_n = n;
+            for (bool changed = true; changed && left_n > 0;) {
+                changed = false;
+                for (int c = 0; c < n; ++c) {
+                    if (fixed[c] || colMax[c] > remain / left_n) continue;
+                    fixed[c] = true;
+                    colW[c] = colMax[c];
+                    remain -= colMax[c];
+                    left_n--;
+                    changed = true;
+                }
+            }
+            // 残りの列：最小幅を確保し、余りを (1行の幅 − 最小幅) の比で配る
+            long long rMin = 0, rMax = 0;
+            for (int c = 0; c < n; ++c)
+                if (!fixed[c]) { rMin += colMin[c]; rMax += colMax[c]; }
+            for (int c = 0; c < n; ++c) {
+                if (fixed[c]) continue;
+                if (rMin >= remain || rMax == rMin) colW[c] = colMin[c];
+                else colW[c] = colMin[c] + (int)((remain - rMin) * (colMax[c] - colMin[c]) / (rMax - rMin));
+            }
+        }
+        std::vector<int> colX(n + 1);
+        colX[0] = left;
+        for (int c = 0; c < n; ++c) colX[c + 1] = colX[c] + colW[c] + 2 * padX;
+
+        y += f.S(6);
+        for (size_t r = 0; r < b.rows.size(); ++r) {
+            LayoutLine ll;
+            ll.kind = LineKind::TableRow;
+            ll.y = y;
+            ll.x0 = colX[0];
+            ll.x1 = colX[n];
+            ll.colX = colX;
+            ll.header = (r == 0);
+            ll.subH = subH;
+            ll.padY = padY;
+            ll.gapBefore = (r == 0 && gapBefore);
+            int rowLines = 1;
+
+            for (int c = 0; c < n; ++c) {
+                const int width = colW[c];
+                const size_t firstItem = ll.items.size();
+                std::vector<int> subOf;   // 各 item がセル内の何行目か
+                int x = 0, sub = 0;
+                bool lineHas = false;
+                auto place = [&](const CellTok& t, const std::wstring& s, int w, int sp, bool space) {
+                    LayoutItem it;
+                    it.x = x + sp;
+                    it.w = w;
+                    it.pad = t.padL;
+                    it.text = s;
+                    it.font = t.font;
+                    it.flags = t.flags;
+                    it.link = t.link;
+                    it.spaceBefore = space;
+                    it.cell = c;
+                    ll.items.push_back(std::move(it));
+                    subOf.push_back(sub);
+                    x += sp + w;
+                    lineHas = true;
+                };
+                auto newLine = [&]() { sub++; x = 0; lineHas = false; };
+
+                for (const CellTok& t : toks[r][c]) {
+                    std::wstring text = t.text;
+                    bool space = t.space;
+                    while (!text.empty()) {
+                        int w = measure(t.font, text) + t.extra;
+                        int sp = (space && lineHas) ? spaceW : 0;
+                        if (lineHas && x + sp + w > width) { newLine(); sp = 0; }
+                        if (!lineHas && w > width && text.size() > 1) {
+                            select(t.font);
+                            int fit = 0;
+                            SIZE sz{};
+                            GetTextExtentExPointW(hdc, text.c_str(), (int)text.size(),
+                                                  std::max(0, width - t.extra), &fit, nullptr, &sz);
+                            fit = std::min(std::max(fit, 1), (int)text.size() - 1);
+                            if (fit > 1 && IS_LOW_SURROGATE(text[fit])) fit--;
+                            std::wstring head = text.substr(0, fit);
+                            place(t, head, measure(t.font, head) + t.extra, 0, space);
+                            newLine();
+                            text.erase(0, fit);
+                            space = false;
+                            continue;
+                        }
+                        place(t, text, w, sp, space);
+                        text.clear();
+                    }
+                }
+                rowLines = std::max(rowLines, sub + 1);
+
+                // 寄せ（行ごとに右端をそろえる／中央に置く）と、セル内の位置の確定
+                for (int s = 0; s <= sub; ++s) {
+                    int ext = 0;
+                    for (size_t k = firstItem; k < ll.items.size(); ++k)
+                        if (subOf[k - firstItem] == s) ext = std::max(ext, ll.items[k].x + ll.items[k].w);
+                    int shift = b.aligns[c] == 2 ? width - ext : (b.aligns[c] == 1 ? (width - ext) / 2 : 0);
+                    for (size_t k = firstItem; k < ll.items.size(); ++k) {
+                        if (subOf[k - firstItem] != s) continue;
+                        LayoutItem& it = ll.items[k];
+                        FM m = fm(it.font);
+                        it.x += colX[c] + padX + std::max(0, shift);
+                        it.asc = m.asc;
+                        it.h = m.h;
+                        it.dy = padY + s * subH + lineGap / 2 + maxAsc - m.asc;
+                    }
+                }
+            }
+            ll.h = 2 * padY + rowLines * subH;
+            y += ll.h;
+            lines.push_back(std::move(ll));
+        }
+        y += f.S(12);
+    };
 
     for (const Block& b : blocks) {
         switch (b.type) {
@@ -320,6 +560,7 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                 if (k) box.text += L"\r\n";
                 box.text += b.codeLines[k];
             }
+            if (!b.copyText.empty()) box.text = b.copyText;   // 数式は元の TeX を写す
             int maxRight = left;
 
             y += f.S(4);
@@ -343,9 +584,9 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                 int cx = left + f.S(14);
                 size_t pos = 0;
                 do {
-                    bool ja = pos < text.size() && NeedsJaFont(text[pos]);
+                    bool ja = pos < text.size() && codeJa(text[pos]);
                     size_t end = pos;
-                    while (end < text.size() && NeedsJaFont(text[end]) == ja) end++;
+                    while (end < text.size() && codeJa(text[end]) == ja) end++;
                     LayoutItem it;
                     it.text = text.substr(pos, end - pos);
                     it.font = ja ? f.codeJa : f.code;
@@ -388,6 +629,12 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
             continue;
         }
 
+        case BlockType::Table: {
+            LayoutTable(b, gap);
+            gap = false;
+            continue;
+        }
+
         default:
             break;
         }
@@ -418,9 +665,15 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
             LayoutItem it;
             it.text = pf;
             it.font = f.normal;
-            it.w = measure(f.normal, pf);
-            it.x = indent - it.w - f.S(7);
             it.flags = IF_PREFIX;
+            if (pf == L"☐" || pf == L"☑") {
+                // チェックボックスは文字の高さに合わせた正方形を描く
+                it.w = MulDiv(f.S(f.basePx), 7, 8);
+                it.flags |= IF_TASK | (pf == L"☑" ? IF_CHECKED : 0);
+            } else {
+                it.w = measure(f.normal, pf);
+            }
+            it.x = indent - it.w - f.S(7);
             cur.items.push_back(std::move(it));
         } else if (b.type == BlockType::Quote) {
             indent = left + f.S(20);
@@ -469,13 +722,16 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
             const InlineRun& r = *t.run;
             HFONT font = heading ? baseFont : f.Get(r.bold, r.italic);
             if (r.code) {
-                bool ja = std::any_of(t.text.begin(), t.text.end(), NeedsJaFont);
+                bool ja = std::any_of(t.text.begin(), t.text.end(), codeJa);
                 font = ja ? f.codeJa : f.code;
+            } else if (t.text[0] == 0x5C) {
+                font = f.Latin(font);   // 本文の \ は英字の書体で描く（¥ に見えないように）
             }
             unsigned flags = baseFlags | (r.code ? IF_CODE : 0) |
                              (r.link ? IF_LINK : 0) | (r.strike ? IF_STRIKE : 0);
             int link = r.link ? linkIndex(r.url) : -1;
-            int extra = r.code ? 2 * f.S(4) : 0;
+            int extra = r.code ? CodePad(t, true) + CodePad(t, false) : 0;
+            const int padL = r.code ? CodePad(t, true) : 0;
             std::wstring text = t.text;
             bool space = t.spaceBefore;
 
@@ -483,7 +739,7 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                 LayoutItem it;
                 it.x = x + sp;
                 it.w = w;
-                it.pad = extra / 2;
+                it.pad = padL;
                 it.text = s;
                 it.font = font;
                 it.flags = flags;
@@ -545,6 +801,15 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
 // 描画
 // ----------------------------------------------------------------------
 
+// 表のセル内で何行目か（表以外は 0）
+static int SubLine(const LayoutLine& ll, const LayoutItem& it) {
+    return (ll.kind == LineKind::TableRow && ll.subH > 0) ? (it.dy - ll.padY) / ll.subH : 0;
+}
+// 同じセルの同じ行に並んでいるか
+static bool SameRow(const LayoutLine& ll, const LayoutItem& a, const LayoutItem& b) {
+    return a.cell == b.cell && SubLine(ll, a) == SubLine(ll, b);
+}
+
 static void FillColor(HDC hdc, int l, int t, int r, int b, COLORREF c) {
     RECT rc = { l, t, r, b };
     SetDCBrushColor(hdc, c);
@@ -568,7 +833,52 @@ static void DrawCopyIcon(HDC hdc, int x0, int y0, int n, COLORREF c) {
     FillColor(hdc, a, ay, a + t, ey, c);
 }
 
-// コピーボタン（コピー後のチェックマークは、まだ仮の絵）
+// 「コピーしました」のチェックマーク。コピーアイコンと同じ 32x32 の枠・色で描く
+// 線は 45 度ずつ：(3,17) → (12,26) → (29,9)
+// 斜めの線は同じ px 数でも縦横の線より細く見える（約 1/√2）ので、太さを √2 倍にしてから丸める
+static void DrawCheckIcon(HDC hdc, int x0, int y0, int n, COLORREF c) {
+    auto P = [n](double v) { return (int)std::lround(v * n / 32.0); };
+    const int t = std::max(1, (int)std::lround(2.37756 * 1.41421356 * n / 32.0));
+    POINT pts[3] = { { x0 + P(3), y0 + P(17) }, { x0 + P(12), y0 + P(26) }, { x0 + P(29), y0 + P(9) } };
+    LOGBRUSH lb = { BS_SOLID, c, 0 };
+    HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_FLAT | PS_JOIN_MITER, t, &lb, 0, nullptr);
+    HGDIOBJ old = SelectObject(hdc, pen);
+    Polyline(hdc, pts, 3);
+    SelectObject(hdc, old);
+    DeleteObject(pen);
+}
+
+// タスクリストのチェックボックス（ユーザー指定：枠 #ccc・中 #fff・チェック #e50b60）
+// 角丸の枠は、枠色の角丸を塗ってから内側を白で塗って作る（枠の太さが均一になる）
+static void DrawTaskBox(HDC hdc, int x, int y, int side, bool checked) {
+    const int bw = std::max(1, (int)std::lround(side / 8.0));   // 枠の太さ
+    const int rad = std::max(2, (int)std::lround(side * 0.45));  // 角丸の直径
+    HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
+    HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(DC_BRUSH));
+    // NULL_PEN の RoundRect は右下が 1px 小さくなるので +1 する
+    SetDCBrushColor(hdc, kTaskBorder);
+    RoundRect(hdc, x, y, x + side + 1, y + side + 1, rad, rad);
+    SetDCBrushColor(hdc, kTaskFill);
+    int irad = std::max(2, rad - 2 * bw);
+    RoundRect(hdc, x + bw, y + bw, x + side - bw + 1, y + side - bw + 1, irad, irad);
+    SelectObject(hdc, oldPen);
+    SelectObject(hdc, oldBrush);
+    if (!checked) return;
+
+    // チェック：(0.20,0.52) → (0.42,0.72) → (0.84,0.30)。斜め線なので太めにとる
+    auto P = [side](double v) { return (int)std::lround(v * side); };
+    const int t = std::max(2, (int)std::lround(side * 0.17));
+    POINT pts[3] = { { x + P(0.20), y + P(0.50) }, { x + P(0.42), y + P(0.72) },
+                     { x + P(0.84), y + P(0.30) } };
+    LOGBRUSH lb = { BS_SOLID, kLink, 0 };
+    HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_FLAT | PS_JOIN_MITER, t, &lb, 0, nullptr);
+    HGDIOBJ old = SelectObject(hdc, pen);
+    Polyline(hdc, pts, 3);
+    SelectObject(hdc, old);
+    DeleteObject(pen);
+}
+
+// コピーボタン（押す前はコピーアイコン、押したあと 1.5 秒はチェックマーク）
 static void DrawCopyButton(HDC hdc, const Fonts& f, RECT r, bool done) {
     HPEN border = CreatePen(PS_SOLID, 1, kBtnBorder);
     HGDIOBJ oldPen = SelectObject(hdc, border);
@@ -577,20 +887,9 @@ static void DrawCopyButton(HDC hdc, const Fonts& f, RECT r, bool done) {
     RoundRect(hdc, r.left, r.top, r.right, r.bottom, f.S(6), f.S(6));
 
     int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-    if (done) {
-        // チェックマーク
-        HPEN icon = CreatePen(PS_SOLID, std::max(1, f.S(1)), kBtnDone);
-        SelectObject(hdc, icon);
-        int s = f.S(6);
-        MoveToEx(hdc, cx - s, cy, nullptr);
-        LineTo(hdc, cx - s / 3, cy + s * 2 / 3);
-        LineTo(hdc, cx + s, cy - s * 2 / 3);
-        SelectObject(hdc, border);
-        DeleteObject(icon);
-    } else {
-        int n = f.S(16);
-        DrawCopyIcon(hdc, cx - n / 2, cy - n / 2, n, kLink);
-    }
+    int n = f.S(16);
+    if (done) DrawCheckIcon(hdc, cx - n / 2, cy - n / 2, n, kLink);
+    else DrawCopyIcon(hdc, cx - n / 2, cy - n / 2, n, kLink);
     SelectObject(hdc, oldPen);
     SelectObject(hdc, oldBrush);
     DeleteObject(border);
@@ -625,6 +924,19 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
         case LineKind::ThinRule:
             FillColor(hdc, ll.x0, top + f.S(4), ll.x1, top + f.S(4) + thin, kRule);
             break;
+        case LineKind::TableRow: {
+            // 見出し行は背景を塗り、上の罫線も引く。各行は下と縦の罫線を引く
+            if (ll.header) {
+                FillColor(hdc, ll.x0, top, ll.x1, top + ll.h, kCodeBg);
+                FillColor(hdc, ll.x0, top, ll.x1, top + thin, kRule);
+            }
+            FillColor(hdc, ll.x0, top + ll.h - thin, ll.x1, top + ll.h, kRule);
+            for (size_t k = 0; k < ll.colX.size(); ++k) {
+                int vx = (k + 1 == ll.colX.size()) ? ll.colX[k] - thin : ll.colX[k];
+                FillColor(hdc, vx, top, vx + thin, top + ll.h, kRule);
+            }
+            break;
+        }
         default:
             break;
         }
@@ -642,7 +954,23 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
 
         // 選択範囲の背景
         int li = (int)(it - lines.begin());
-        if (sel && !ll.items.empty() && li >= selS.line && li <= selE.line) {
+        if (sel && ll.kind == LineKind::TableRow && li >= selS.line && li <= selE.line) {
+            // 表はセル内で折り返すので、塊ごとに選ばれた部分だけを塗る
+            for (int ii = 0; ii < (int)ll.items.size(); ++ii) {
+                const LayoutItem& item = ll.items[ii];
+                TextPos from = std::max(TextPos{ li, ii, 0 }, selS);
+                TextPos to = std::min(TextPos{ li, ii, (int)item.text.size() }, selE);
+                if (!(from < to)) continue;
+                int sx = XOf(hdc, from), ex = XOf(hdc, to);
+                // 次の塊が同じ行の続きなら、間の空白も塗る
+                if (to.ch == (int)item.text.size() && ii + 1 < (int)ll.items.size() &&
+                    SameRow(ll, ll.items[ii + 1], item) &&
+                    TextPos{ li, ii + 1, 0 } < selE)
+                    ex = ll.items[ii + 1].x;
+                int by = top + ll.padY + SubLine(ll, item) * ll.subH;
+                FillColor(hdc, sx, by, ex, by + ll.subH, kSelBg);
+            }
+        } else if (sel && !ll.items.empty() && li >= selS.line && li <= selE.line) {
             int sx = (li == selS.line) ? XOf(hdc, selS) : ll.items.front().x;
             int ex = (li == selE.line) ? XOf(hdc, selE)
                                        : XOf(hdc, { li, (int)ll.items.size() - 1,
@@ -668,6 +996,13 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
                 continue;
             }
 
+            if (item.flags & IF_TASK) {
+                // 文字の高さの中央にそろえる
+                DrawTaskBox(hdc, item.x, ty + (item.h - item.w) / 2, item.w,
+                            (item.flags & IF_CHECKED) != 0);
+                continue;
+            }
+
             int tx = item.x + item.pad;
 
             COLORREF col = kText;
@@ -679,7 +1014,8 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
             if (item.flags & IF_LINK) {
                 // 同じリンクの次の語まで下線をつなげる
                 int ux = item.x + item.w;
-                if (ii + 1 < ll.items.size() && ll.items[ii + 1].link == item.link)
+                if (ii + 1 < ll.items.size() && ll.items[ii + 1].link == item.link &&
+                    SameRow(ll, ll.items[ii + 1], item))
                     ux = ll.items[ii + 1].x;
                 FillColor(hdc, item.x, ty + item.asc + thin, ux, ty + item.asc + 2 * thin, kLink);
             }
@@ -780,8 +1116,40 @@ bool Document::HitTest(HDC hdc, int x, int docY, TextPos* out) const {
 
     const auto& items = lines[li].items;
     if (lines[li].box >= 0) x += codeBoxes[lines[li].box].scrollX;   // 横スクロール分
-    for (int ii = 0; ii < (int)items.size(); ++ii) {
+
+    // 表の行：x から列を、y からセル内の行を決め、その行の塊だけを対象にする
+    int from = 0, to = (int)items.size();
+    if (lines[li].kind == LineKind::TableRow) {
+        const LayoutLine& ll = lines[li];
+        int c = 0;
+        while (c + 2 < (int)ll.colX.size() && x >= ll.colX[c + 1]) c++;
+        int sub = ll.subH > 0 ? (docY - ll.y - ll.padY) / ll.subH : 0;
+        int lo = -1, hi = -1, lastSub = -1, lastLo = -1, lastHi = -1;
+        for (int ii = 0; ii < (int)items.size(); ++ii) {
+            if (items[ii].cell != c) continue;
+            int s = SubLine(ll, items[ii]);
+            if (s != lastSub) { lastSub = s; lastLo = ii; }
+            lastHi = ii + 1;
+            if (s == sub) { if (lo < 0) lo = ii; hi = ii + 1; }
+        }
+        if (lo < 0 && lastLo >= 0) { lo = lastLo; hi = lastHi; }   // セル内の行より下 → 最後の行
+        if (lo < 0) {
+            // 空のセル：次のセルの先頭（なければ前のセルの末尾）
+            for (int ii = 0; ii < (int)items.size(); ++ii)
+                if (items[ii].cell > c) { *out = { li, ii, 0 }; return true; }
+            for (int ii = (int)items.size() - 1; ii >= 0; --ii)
+                if (items[ii].cell < c) { *out = { li, ii, (int)items[ii].text.size() }; return true; }
+            *out = { li, 0, 0 };
+            return true;
+        }
+        if (sub < 0) { *out = { li, lo, 0 }; return true; }
+        from = lo;
+        to = hi;
+    }
+
+    for (int ii = from; ii < to; ++ii) {
         const LayoutItem& it = items[ii];
+        if (ii == from && x < it.x) { *out = { li, ii, 0 }; return true; }
         if (x >= it.x + it.w) continue;
         if (x <= it.x + it.pad) { *out = { li, ii, 0 }; return true; }
         // 文字ごとの累積幅から、近い方の文字境界を選ぶ
@@ -801,15 +1169,22 @@ bool Document::HitTest(HDC hdc, int x, int docY, TextPos* out) const {
         *out = { li, ii, ch };
         return true;
     }
-    *out = { li, (int)items.size() - 1, (int)items.back().text.size() };
+    *out = { li, to - 1, (int)items[to - 1].text.size() };
     return true;
 }
 
 int Document::LinkAt(int x, int docY) const {
     int li = LineAtY(docY);
     if (li >= (int)lines.size() || docY < lines[li].y) return -1;
-    for (const LayoutItem& it : lines[li].items)
-        if (it.link >= 0 && x >= it.x && x < it.x + it.w) return it.link;
+    const LayoutLine& ll = lines[li];
+    for (const LayoutItem& it : ll.items) {
+        if (it.link < 0 || x < it.x || x >= it.x + it.w) continue;
+        if (ll.kind == LineKind::TableRow) {   // 表はセル内の行（高さ）も合っているか見る
+            int top = ll.y + ll.padY + SubLine(ll, it) * ll.subH;
+            if (docY < top || docY >= top + ll.subH) continue;
+        }
+        return it.link;
+    }
     return -1;
 }
 
@@ -842,9 +1217,10 @@ void Document::SelectWordAt(const TextPos& p) {
         // 日本語は、空白で区切られずに続いている文字の塊ごと選ぶ
         int l = p.item, r = p.item;
         while (l > 0 && !items[l].spaceBefore && !(items[l - 1].flags & IF_PREFIX) &&
-               IsCJK(items[l - 1].text[0]))
+               items[l - 1].cell == items[l].cell && IsCJK(items[l - 1].text[0]))
             l--;
-        while (r + 1 < (int)items.size() && !items[r + 1].spaceBefore && IsCJK(items[r + 1].text[0]))
+        while (r + 1 < (int)items.size() && !items[r + 1].spaceBefore &&
+               items[r + 1].cell == items[r].cell && IsCJK(items[r + 1].text[0]))
             r++;
         selAnchor = { p.line, l, 0 };
         selCaret = { p.line, r, (int)items[r].text.size() };
@@ -869,6 +1245,7 @@ std::wstring Document::SelectedText() const {
         const LayoutLine& ll = lines[li];
         if (ll.items.empty()) continue;
         bool lineStarted = false;
+        int prevCell = -1;
         for (int ii = 0; ii < (int)ll.items.size(); ++ii) {
             TextPos p0{ li, ii, 0 };
             TextPos p1{ li, ii, (int)ll.items[ii].text.size() };
@@ -876,6 +1253,25 @@ std::wstring Document::SelectedText() const {
             TextPos to = std::min(p1, e);
             if (!(from < to)) continue;
             const LayoutItem& it = ll.items[ii];
+            if (ll.kind == LineKind::TableRow) {
+                // 表はセルをタブで区切る（Excel などにそのまま貼れる）。空のセルの分もタブを入れる
+                if (!lineStarted) {
+                    if (!out.empty()) {
+                        out += L"\r\n";
+                        if (ll.gapBefore) out += L"\r\n";
+                    }
+                    if (s.line < li) out.append(it.cell, L'\t');   // 行の頭から選ばれている
+                    lineStarted = true;
+                    prevCell = it.cell;
+                } else if (it.cell != prevCell) {
+                    out.append(it.cell - prevCell, L'\t');
+                    prevCell = it.cell;
+                } else if (it.spaceBefore) {
+                    out += L' ';
+                }
+                out.append(it.text, from.ch, to.ch - from.ch);
+                continue;
+            }
             if (!lineStarted) {
                 if (!out.empty()) {
                     if (ll.softWrap) {

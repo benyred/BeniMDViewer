@@ -15,6 +15,7 @@ struct Fonts {
     HFONT codeJa = nullptr;   // コード中の日本語（BIZ UDゴシック など）
     HFONT ui = nullptr;
     HFONT heading[6] = {};
+    mutable std::vector<std::pair<HFONT, HFONT>> latin;   // Latin() の作成済み（元 → 英字用）
 
     Fonts() = default;
     Fonts(const Fonts&) = delete;
@@ -23,16 +24,21 @@ struct Fonts {
 
     void Create(int dpi, int basePx);
     void Destroy();
+    // base と同じ大きさ・太さの英字用フォント（Segoe UI）。日本語の書体は \ を ¥ の形で描くので、
+    // 本文の \ だけはこれで描く。作ったものは覚えておき、Destroy で消す
+    HFONT Latin(HFONT base) const;
     int S(int v) const { return MulDiv(v, dpi, 96); }
     HFONT Get(bool b, bool i) const {
         return b ? (i ? boldItalic : bold) : (i ? italic : normal);
     }
 };
 
-enum class LineKind { Text, Code, CodePad, HRule, ThinRule };
+enum class LineKind { Text, Code, CodePad, HRule, ThinRule, TableRow };
 
 enum ItemFlags : unsigned {
-    IF_CODE = 1, IF_LINK = 2, IF_STRIKE = 4, IF_MUTED = 8, IF_PREFIX = 16
+    IF_CODE = 1, IF_LINK = 2, IF_STRIKE = 4, IF_MUTED = 8, IF_PREFIX = 16,
+    IF_TASK = 32,      // タスクのチェックボックス（文字は描かず図形で描く。text はコピー用）
+    IF_CHECKED = 64    // チェック済み
 };
 
 struct LayoutItem {
@@ -46,6 +52,7 @@ struct LayoutItem {
     unsigned flags = 0;
     int link = -1;   // Document::links の添字
     bool spaceBefore = false;  // 元の文章で直前に空白があったか（コピー時に復元）
+    int cell = -1;   // 表の行なら列の番号（コピー時にタブで区切る）
 };
 
 struct LayoutLine {
@@ -57,6 +64,11 @@ struct LayoutLine {
     bool softWrap = false;   // 折り返しで続いている行（コピー時に改行しない）
     bool gapBefore = false;  // 直前に空行があった（コピー時に空行を入れる）
     std::vector<LayoutItem> items;
+    // 表の行（LineKind::TableRow）：1行を1つの LayoutLine にまとめ、セル内の折り返しは item.dy で表す
+    std::vector<int> colX;   // 列の境目（列数 + 1 個）
+    bool header = false;     // 見出し行
+    int subH = 0;            // セル内の1行の高さ
+    int padY = 0;            // セルの上の余白
 };
 
 // コードブロック1つ分の情報（座標は文書の上端基準）

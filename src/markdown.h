@@ -4,7 +4,7 @@
 #include <vector>
 
 enum class BlockType {
-    Heading, Paragraph, CodeBlock, BulletItem, OrderedItem, Quote, HRule, Blank
+    Heading, Paragraph, CodeBlock, BulletItem, OrderedItem, Quote, HRule, Blank, Table
 };
 
 struct InlineRun {
@@ -25,6 +25,10 @@ struct Block {
     std::wstring lang;                   // コードブロックの言語名
     std::vector<InlineRun> runs;         // インライン要素（コードブロック以外）
     std::vector<std::wstring> codeLines; // コードブロックの各行
+    std::wstring copyText;               // コピーボタンで写す文字（数式ブロックは元の TeX）
+    // 表：rows[0] が見出し行。各セルはインライン要素の並び
+    std::vector<std::vector<std::vector<InlineRun>>> rows;
+    std::vector<int> aligns;             // 列ごとの寄せ（0 左 / 1 中央 / 2 右）
 };
 
 // ファイルを UTF-16 文字列として読む（UTF-8 / BOM 付き / UTF-16 / Shift_JIS を判別）
@@ -32,3 +36,5 @@ std::wstring ReadTextFile(const std::wstring& path, bool* ok);
 
 std::vector<Block> ParseMarkdown(const std::wstring& text);
 std::vector<InlineRun> ParseInline(const std::wstring& line);
+// 数式（TeX）を読みやすい文字に置き換える（\alpha → α、x^2 → x² など）
+std::wstring TexToText(const std::wstring& tex);
