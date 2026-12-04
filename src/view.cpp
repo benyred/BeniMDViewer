@@ -3,6 +3,7 @@
 #include "theme.h"
 #include "lang.h"
 #include "gfx.h"
+#include "syntax.h"
 #include <algorithm>
 #include <cctype>
 #include <climits>
@@ -35,6 +36,18 @@ static bool FontExists(const wchar_t* face) {
     return found;
 }
 
+// その書体が、指定の文字セット（日本語なら SHIFTJIS_CHARSET）を持っているか
+static bool FontHasCharset(const wchar_t* face, BYTE charset) {
+    LOGFONTW lf = {};
+    lf.lfCharSet = charset;
+    wcsncpy_s(lf.lfFaceName, face, _TRUNCATE);
+    bool found = false;
+    HDC hdc = GetDC(nullptr);
+    EnumFontFamiliesExW(hdc, &lf, FontExistsProc, (LPARAM)&found, 0);
+    ReleaseDC(nullptr, hdc);
+    return found;
+}
+
 // コード中の日本語用フォント（英数字は ¥ 化を避けるため Consolas のまま）
 static const wchar_t* CodeJaFace() {
     static const wchar_t* face = FontExists(L"BIZ UDGothic") ? L"BIZ UDGothic" : L"MS Gothic";
@@ -50,6 +63,46 @@ static HFONT MakeFont(int px, int weight, bool italic, const wchar_t* face) {
     return CreateFontW(-px, 0, 0, 0, weight, italic, FALSE, FALSE, DEFAULT_CHARSET,
                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                        DEFAULT_PITCH | FF_DONTCARE, face);
+}
+
+// ---- 文字の幅 ----
+// GetTextExtentPoint32 は、書体と大きさによっては実際に描く幅より小さい値を返す
+// （VL ゴシックの奇数の大きさでは 1 文字 1px 小さい）。色やフォントの変わり目で塊を分けて並べると、
+// その差で文字が重なるので、実際の描き方と同じ GetCharacterPlacement で測る。
+// dx があれば、先頭から i+1 文字目の右端までの幅を dx[i] に入れる。戻り値は全体の幅
+static int CumWidths(HDC hdc, const wchar_t* s, int n, int* dx) {
+    if (n <= 0) return 0;
+    std::vector<int> adv(n);
+    GCP_RESULTSW gr = { sizeof(gr) };
+    gr.lpDx = adv.data();
+    gr.nGlyphs = (UINT)n;
+    if (GetCharacterPlacementW(hdc, s, n, 0, &gr, 0) && gr.nGlyphs == (UINT)n) {
+        int sum = 0;
+        for (int i = 0; i < n; ++i) {
+            sum += adv[i];
+            if (dx) dx[i] = sum;
+        }
+        return sum;
+    }
+    // 文字と字形が1対1にならない文字列（サロゲートペアなど）は従来の測り方
+    std::vector<int> tmp;
+    if (!dx) { tmp.resize(n); dx = tmp.data(); }
+    int fit = 0;
+    SIZE sz{};
+    GetTextExtentExPointW(hdc, s, n, INT_MAX, &fit, dx, &sz);
+    return sz.cx;
+}
+
+static int TextWidth(HDC hdc, const wchar_t* s, int n) { return CumWidths(hdc, s, n, nullptr); }
+
+// 幅 maxW に収まる文字数
+static int FitChars(HDC hdc, const wchar_t* s, int n, int maxW) {
+    if (n <= 0) return 0;
+    std::vector<int> dx(n);
+    CumWidths(hdc, s, n, dx.data());
+    int fit = 0;
+    while (fit < n && dx[fit] <= maxW) ++fit;
+    return fit;
 }
 
 void Fonts::Destroy() {
@@ -72,11 +125,13 @@ HFONT Fonts::Latin(HFONT base) const {
     return h;
 }
 
-void Fonts::Create(int newDpi, int newBasePx, const std::wstring& newFace) {
+void Fonts::Create(int newDpi, int newBasePx, const std::wstring& newFace,
+                   const std::wstring& newCodeFace) {
     Destroy();
     dpi = newDpi;
     basePx = newBasePx;
     this->face = newFace;
+    this->codeFace = newCodeFace;
     gen = ++g_fontGen;
 
     // 書体の指定が無ければ、Windows が UI に使っている書体（日本語環境なら Yu Gothic UI など）を本文にも使う
@@ -95,8 +150,14 @@ void Fonts::Create(int newDpi, int newBasePx, const std::wstring& newFace) {
     bold       = MakeFont(px, FW_BOLD, false, face);
     italic     = MakeFont(px, FW_NORMAL, true, face);
     boldItalic = MakeFont(px, FW_BOLD, true, face);
-    code       = MakeFont(MulDiv(px, 90, 100), FW_NORMAL, false, L"Consolas");
-    codeJa     = MakeFont(MulDiv(px, 90, 100), FW_NORMAL, false, CodeJaFace());
+    // コードの英数字は設定の書体（無ければ Consolas）。日本語は、選んだ書体が日本語を持っていれば
+    // それを、持っていなければ BIZ UDゴシック などを使う
+    const wchar_t* cFace = (!newCodeFace.empty() && FontExists(newCodeFace.c_str()))
+                           ? newCodeFace.c_str() : L"Consolas";
+    const wchar_t* cJaFace = (!newCodeFace.empty() && FontHasCharset(cFace, SHIFTJIS_CHARSET))
+                             ? cFace : CodeJaFace();
+    code       = MakeFont(MulDiv(px, 90, 100), FW_NORMAL, false, cFace);
+    codeJa     = MakeFont(MulDiv(px, 90, 100), FW_NORMAL, false, cJaFace);
 
     static const int scale[6] = { 200, 150, 125, 110, 100, 90 };
     for (int i = 0; i < 6; ++i)
@@ -468,9 +529,7 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
     auto CodePad = [&](const Tok& t, bool head) { return (head ? t.codeHead : t.codeTail) ? f.S(4) : 0; };
     auto measure = [&](HFONT h, const std::wstring& s) -> int {
         select(h);
-        SIZE sz{};
-        GetTextExtentPoint32W(hdc, s.c_str(), (int)s.size(), &sz);
-        return sz.cx;
+        return TextWidth(hdc, s.c_str(), (int)s.size());
     };
     auto linkIndex = [&](const std::wstring& url) -> int {
         for (size_t i = 0; i < links.size(); ++i) if (links[i] == url) return (int)i;
@@ -635,10 +694,8 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                         if (lineHas && x + sp + w > width) { newLine(); sp = 0; }
                         if (!lineHas && w > width && text.size() > 1) {
                             select(t.font);
-                            int fit = 0;
-                            SIZE sz{};
-                            GetTextExtentExPointW(hdc, text.c_str(), (int)text.size(),
-                                                  std::max(0, width - t.extra), &fit, nullptr, &sz);
+                            int fit = FitChars(hdc, text.c_str(), (int)text.size(),
+                                               std::max(0, width - t.extra));
                             fit = std::min(std::max(fit, 1), (int)text.size() - 1);
                             if (fit > 1 && IS_LOW_SURROGATE(text[fit])) fit--;
                             std::wstring head = text.substr(0, fit);
@@ -732,24 +789,34 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
             top.box = boxIndex;
             lines.push_back(top);
             y += pad;
+            // 色分け（タブを空白に直してから。言語が分からなければ全部ふつうの色）
+            std::vector<std::wstring> expanded;
+            expanded.reserve(b.codeLines.size());
+            for (const std::wstring& cl : b.codeLines) expanded.push_back(ExpandTabs(cl));
+            std::vector<std::vector<unsigned char>> syn;
+            Highlight(SyntaxLang(b.lang), expanded, syn);
             bool firstCode = true;
-            for (const std::wstring& cl : b.codeLines) {
+            for (size_t li = 0; li < expanded.size(); ++li) {
                 LayoutLine ll;
                 ll.kind = LineKind::Code;
                 ll.y = y; ll.h = lh; ll.x0 = left; ll.x1 = right;
                 ll.box = boxIndex;
                 ll.gapBefore = firstCode;
                 firstCode = false;
-                // 英数字と日本語でフォントを分けて並べる（空行も1つの塊として残す）
-                std::wstring text = ExpandTabs(cl);
+                // 英数字と日本語でフォントを分け、色の変わり目でも分けて並べる
+                // （空行も1つの塊として残す）
+                const std::wstring& text = expanded[li];
+                const std::vector<unsigned char>& cls = syn[li];
                 int cx = left + f.S(14);
                 size_t pos = 0;
                 do {
                     bool ja = pos < text.size() && codeJa(text[pos]);
+                    unsigned char sc = pos < cls.size() ? cls[pos] : 0;
                     size_t end = pos;
-                    while (end < text.size() && codeJa(text[end]) == ja) end++;
+                    while (end < text.size() && codeJa(text[end]) == ja && cls[end] == sc) end++;
                     LayoutItem it;
                     it.text = text.substr(pos, end - pos);
+                    it.syn = sc;
                     it.font = ja ? f.codeJa : f.code;
                     FM m = ja ? jm : cm;
                     it.x = cx;
@@ -923,9 +990,7 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                         size_t take = s.size();
                         if (measure(f.normal, s) > maxW && s.size() > 1) {
                             select(f.normal);
-                            int fit = 0;
-                            SIZE sz{};
-                            GetTextExtentExPointW(hdc, s.c_str(), (int)s.size(), maxW, &fit, nullptr, &sz);
+                            int fit = FitChars(hdc, s.c_str(), (int)s.size(), maxW);
                             fit = std::min(std::max(fit, 1), (int)s.size() - 1);
                             if (fit > 1 && IS_LOW_SURROGATE(s[fit])) fit--;
                             take = (size_t)fit;
@@ -1028,10 +1093,8 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                 // 1語が1行に収まらない（長い URL など）ときは文字単位で切る
                 if (!lineHas && x + w > right && text.size() > 1) {
                     select(font);
-                    int fit = 0;
-                    SIZE sz{};
-                    GetTextExtentExPointW(hdc, text.c_str(), (int)text.size(),
-                                          std::max(0, right - x - extra), &fit, nullptr, &sz);
+                    int fit = FitChars(hdc, text.c_str(), (int)text.size(),
+                                       std::max(0, right - x - extra));
                     fit = std::min(std::max(fit, 1), (int)text.size() - 1);
                     if (fit > 1 && IS_LOW_SURROGATE(text[fit])) fit--;
                     std::wstring head = text.substr(0, fit);
@@ -1347,7 +1410,7 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
             int ty = top + item.dy;
 
             if (ll.kind == LineKind::Code) {
-                SetTextColor(hdc, g_col.text);
+                SetTextColor(hdc, item.syn ? g_col.syn[item.syn] : g_col.text);
                 RECT clip = { ll.x0, top, ll.x1, top + ll.h };
                 int sx = codeBoxes[ll.box].scrollX;
                 ExtTextOutW(hdc, item.x - sx, ty, ETO_CLIPPED, &clip,
@@ -1435,9 +1498,7 @@ int Document::XOf(HDC hdc, const TextPos& p) const {
     if (p.ch <= 0) return it.x - shift;
     if (p.ch >= (int)it.text.size()) return it.x + it.w - shift;
     SelectObject(hdc, it.font);
-    SIZE sz{};
-    GetTextExtentPoint32W(hdc, it.text.c_str(), p.ch, &sz);
-    return it.x + it.pad + sz.cx - shift;
+    return it.x + it.pad + TextWidth(hdc, it.text.c_str(), p.ch) - shift;
 }
 
 int Document::CodeBoxAt(int x, int docY) const {
@@ -1533,10 +1594,8 @@ bool Document::HitTest(HDC hdc, int x, int docY, TextPos* out) const {
         // 文字ごとの累積幅から、近い方の文字境界を選ぶ
         int len = (int)it.text.size();
         std::vector<int> dx(len);
-        int fit = 0;
-        SIZE sz{};
         SelectObject(hdc, it.font);
-        GetTextExtentExPointW(hdc, it.text.c_str(), len, INT_MAX, &fit, dx.data(), &sz);
+        CumWidths(hdc, it.text.c_str(), len, dx.data());
         int rel = x - (it.x + it.pad);
         int ch = len;
         for (int i = 0; i < len; ++i) {

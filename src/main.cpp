@@ -43,7 +43,7 @@ enum : UINT {
     IDM_OPEN = 100, IDM_NEW_WINDOW, IDM_RELOAD, IDM_REOPEN_TAB, IDM_CLOSE_TAB, IDM_CLOSE_WINDOW,
     IDM_EXIT, IDM_COPY, IDM_SELECT_ALL, IDM_ZOOM_IN, IDM_ZOOM_OUT, IDM_ZOOM_RESET,
     IDM_NEXT_TAB, IDM_PREV_TAB, IDM_ABOUT, IDM_FIND, IDM_FIND_NEXT, IDM_FIND_PREV,
-    IDM_SET_THEME, IDM_SET_FONT, IDM_SET_COLOR, IDM_SET_LANGUAGE, IDM_SET_RESET,
+    IDM_SET_THEME, IDM_SET_FONT, IDM_SET_CODE_FONT, IDM_SET_COLOR, IDM_SET_LANGUAGE, IDM_SET_RESET,
     IDM_THEME_LIGHT, IDM_THEME_DARK, IDM_THEME_SYSTEM,   // ThemeMode の順に並べる
     IDM_LANG_SYSTEM, IDM_LANG_FIRST,                      // IDM_LANG_FIRST + Lang（kLangCount 個）
     IDM_LANG_LAST = IDM_LANG_FIRST + kLangCount - 1,
@@ -176,8 +176,9 @@ int TabFontPx(const Document* d) {
 // ウィンドウのフォントを、今のタブの大きさと設定の書体に合わせる（同じなら何もしない）
 void SyncFonts(MainWindow* w) {
     int px = TabFontPx(w->Active());
-    if (w->fonts.basePx == px && w->fonts.face == g_settings.fontFace) return;
-    w->fonts.Create(w->fonts.dpi, px, g_settings.fontFace);
+    if (w->fonts.basePx == px && w->fonts.face == g_settings.fontFace &&
+        w->fonts.codeFace == g_settings.codeFace) return;
+    w->fonts.Create(w->fonts.dpi, px, g_settings.fontFace, g_settings.codeFace);
     SendMessageW(w->findEdit, WM_SETFONT, (WPARAM)w->fonts.ui, TRUE);   // 古いフォントは消えたため
 }
 
@@ -1432,6 +1433,29 @@ void ChooseBodyFont(MainWindow* w) {
     SaveSettingsOrWarn(w->hwnd);
 }
 
+// 「コードのフォント...」：コードブロックとインラインコードの書体を選ぶ。
+// 字下げや縦の並びが崩れないよう、等幅の書体だけを出す。大きさは本文に合わせるので選ばない
+void ChooseCodeFont(MainWindow* w) {
+    LOGFONTW lf = {};
+    lstrcpynW(lf.lfFaceName, g_settings.codeFace.empty() ? L"Consolas" : g_settings.codeFace.c_str(),
+              LF_FACESIZE);
+    lf.lfHeight = -MulDiv(g_settings.fontPx, 90, 100);
+    lf.lfWeight = FW_NORMAL;
+    lf.lfCharSet = DEFAULT_CHARSET;
+
+    CHOOSEFONTW cf = { sizeof(cf) };
+    cf.hwndOwner = w->hwnd;
+    cf.lpLogFont = &lf;
+    cf.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_NOVERTFONTS | CF_NOSCRIPTSEL |
+               CF_FIXEDPITCHONLY | CF_NOSIZESEL;
+    if (!ChooseFontW(&cf)) return;   // キャンセル
+
+    // Consolas を選んだら空（＝最初の状態）として保存する
+    g_settings.codeFace = (lstrcmpiW(lf.lfFaceName, L"Consolas") == 0) ? L"" : lf.lfFaceName;
+    ApplySettingsToAll();
+    SaveSettingsOrWarn(w->hwnd);
+}
+
 // 「デフォルトに戻す」：設定をすべて最初の状態にする（タブごとの拡大はそのまま）
 void ResetSettings(MainWindow* w) {
     int r = MessageBoxW(w->hwnd, T(S_RESET_CONFIRM), kAppName,
@@ -1454,7 +1478,7 @@ void ApplyLanguageToAll() {
         SetMenu(w->hwnd, BuildMenu());
         if (old) DestroyMenu(old);
         // 画面の文字の書体は言語で変わる（中国語は Microsoft YaHei UI など）
-        w->fonts.Create(w->fonts.dpi, w->fonts.basePx, w->fonts.face);
+        w->fonts.Create(w->fonts.dpi, w->fonts.basePx, w->fonts.face, w->fonts.codeFace);
         SendMessageW(w->findEdit, WM_SETFONT, (WPARAM)w->fonts.ui, FALSE);
         for (auto& d : w->tabs) d->Reload();   // 文書の中の "[画像: …]" などを今の言語で作り直す
         LayoutTabs(w);
@@ -1579,6 +1603,7 @@ HMENU BuildMenu() {
     AppendMenuW(theme, MF_STRING, IDM_THEME_SYSTEM, T(S_M_FOLLOW_WINDOWS));
     AppendMenuW(set, MF_POPUP, (UINT_PTR)theme, T(S_M_THEME));
     AppendMenuW(set, MF_STRING, IDM_SET_FONT, T(S_M_FONT));
+    AppendMenuW(set, MF_STRING, IDM_SET_CODE_FONT, T(S_M_CODE_FONT));
     AppendMenuW(set, MF_STRING, IDM_SET_COLOR, T(S_M_ACCENT));
     HMENU lang = CreatePopupMenu();   // 選んでいるものには WM_INITMENUPOPUP で印を付ける
     AppendMenuW(lang, MF_STRING, IDM_LANG_SYSTEM, T(S_M_FOLLOW_WINDOWS));
@@ -1655,6 +1680,7 @@ void OnCommand(MainWindow* w, UINT id) {
     case IDM_NEXT_TAB:     if (n > 1) ActivateTab(w, (w->active + 1) % n); break;
     case IDM_PREV_TAB:     if (n > 1) ActivateTab(w, (w->active + n - 1) % n); break;
     case IDM_SET_FONT:     ChooseBodyFont(w); break;
+    case IDM_SET_CODE_FONT: ChooseCodeFont(w); break;
     case IDM_SET_COLOR:    ChooseAccent(w); break;
     case IDM_THEME_LIGHT:
     case IDM_THEME_DARK:
@@ -2100,7 +2126,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     switch (msg) {
     case WM_CREATE:
-        w->fonts.Create((int)GetDpiForWindow(hwnd), g_settings.fontPx, g_settings.fontFace);   // タブを開いたら SyncFonts で合わせる
+        w->fonts.Create((int)GetDpiForWindow(hwnd), g_settings.fontPx, g_settings.fontFace, g_settings.codeFace);   // タブを開いたら SyncFonts で合わせる
         w->view = CreateWindowExW(WS_EX_ACCEPTFILES, kViewClass, L"",
                                   WS_CHILD | WS_VISIBLE | WS_VSCROLL,
                                   0, 0, 0, 0, hwnd, nullptr, g_inst, nullptr);
@@ -2404,7 +2430,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_DPICHANGED: {
-        w->fonts.Create(HIWORD(wp), w->fonts.basePx, w->fonts.face);
+        w->fonts.Create(HIWORD(wp), w->fonts.basePx, w->fonts.face, w->fonts.codeFace);
         SendMessageW(w->findEdit, WM_SETFONT, (WPARAM)w->fonts.ui, FALSE);
         const RECT* r = (const RECT*)lp;
         SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,

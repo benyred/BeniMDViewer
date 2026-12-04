@@ -2,6 +2,7 @@
 // 色はすべてここの g_col にまとめる。リンク・選択・表の見出しなどは基準の1色から計算する。
 #pragma once
 #include <windows.h>
+#include "syntax.h"
 
 enum ThemeMode { kThemeLight = 0, kThemeDark = 1, kThemeSystem = 2 };
 
@@ -20,6 +21,7 @@ struct Colors {
     COLORREF findBorder, findCur;  // 検索の候補の枠・今の一致の塗り
     COLORREF tableHead, tableHeadText, tableHeadSel, tableEven;
     COLORREF taskBorder, taskFill;
+    COLORREF syn[SC_COUNT];        // コードの色分け（syntax.h の SynClass の順。syn[0] は使わず text）
 
     // ---- タブ列・検索欄・ツールチップ（main.cpp）----
     COLORREF barBg, barLine, tabHover, tabActive, tabText, tabTextAct;

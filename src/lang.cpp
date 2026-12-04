@@ -71,6 +71,8 @@ const wchar_t* const kText[S_COUNT][kLangCount] = {
       L"Come &Windows", L"跟随 Windows(&W)", L"Igual que &Windows" },
     { L"フォント(&F)...", L"&Font...", L"&Police...", L"&Schriftart...", L"&Carattere...",
       L"字体(&F)...", L"&Fuente..." },
+    { L"コードのフォント(&O)...", L"C&ode Font...", L"Police du c&ode...", L"C&ode-Schriftart...",
+      L"Carattere del c&odice...", L"代码字体(&O)...", L"Fuente de c&ódigo..." },
     { L"基準の色(&C)...", L"Accent &Color...", L"&Couleur d'accent...", L"&Akzentfarbe...",
       L"Colore &principale...", L"强调色(&C)...", L"&Color de énfasis..." },
     { L"言語(&L)", L"&Language", L"&Langue", L"Sp&rache", L"&Lingua", L"语言(&L)", L"&Idioma" },

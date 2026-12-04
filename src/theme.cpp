@@ -67,6 +67,19 @@ void SetNeutralLight(Colors& c) {
     c.tableEven   = RGB(246, 248, 250);     // 表の偶数行（薄いグレー。ユーザー指定）
     c.taskBorder  = RGB(0xCC, 0xCC, 0xCC);
     c.taskFill    = RGB(0xFF, 0xFF, 0xFF);
+    // コードの色分け（GitHub のライトと同じ系統）
+    c.syn[SC_PLAIN]   = c.text;
+    c.syn[SC_KEYWORD] = RGB(0xCF, 0x22, 0x2E);
+    c.syn[SC_STRING]  = RGB(0x11, 0x63, 0x29);   // 緑（ユーザー了承）
+    c.syn[SC_COMMENT] = RGB(0x6E, 0x77, 0x81);
+    c.syn[SC_NUMBER]  = RGB(0x05, 0x50, 0xAE);
+    c.syn[SC_FUNC]    = RGB(0x82, 0x50, 0xDF);
+    c.syn[SC_TYPE]    = RGB(0x95, 0x38, 0x00);
+    c.syn[SC_VAR]     = RGB(0x95, 0x38, 0x00);
+    c.syn[SC_META]    = RGB(0x05, 0x50, 0xAE);
+    c.syn[SC_TAG]     = RGB(0x11, 0x63, 0x29);
+    c.syn[SC_ADD]     = RGB(0x11, 0x63, 0x29);
+    c.syn[SC_DEL]     = RGB(0x82, 0x07, 0x1E);
 
     c.barBg       = RGB(223, 227, 232);
     c.barLine     = RGB(200, 206, 213);
@@ -101,6 +114,19 @@ void SetNeutralDark(Colors& c) {
     c.tableEven   = RGB(0x32, 0x32, 0x38);
     c.taskBorder  = RGB(0x6A, 0x6A, 0x72);
     c.taskFill    = RGB(0x2B, 0x2B, 0x30);
+    // コードの色分け（GitHub のダークと同じ系統）
+    c.syn[SC_PLAIN]   = c.text;
+    c.syn[SC_KEYWORD] = RGB(0xFF, 0x7B, 0x72);
+    c.syn[SC_STRING]  = RGB(0x7E, 0xE7, 0x87);   // 薄い緑（ユーザー了承）
+    c.syn[SC_COMMENT] = RGB(0x8B, 0x94, 0x9E);
+    c.syn[SC_NUMBER]  = RGB(0x79, 0xC0, 0xFF);
+    c.syn[SC_FUNC]    = RGB(0xD2, 0xA8, 0xFF);
+    c.syn[SC_TYPE]    = RGB(0xFF, 0xA6, 0x57);
+    c.syn[SC_VAR]     = RGB(0xFF, 0xA6, 0x57);
+    c.syn[SC_META]    = RGB(0x79, 0xC0, 0xFF);
+    c.syn[SC_TAG]     = RGB(0x7E, 0xE7, 0x87);
+    c.syn[SC_ADD]     = RGB(0x7E, 0xE7, 0x87);
+    c.syn[SC_DEL]     = RGB(0xFF, 0xA1, 0x98);
 
     c.barBg       = RGB(0x1E, 0x1E, 0x22);  // タブ列は本文より暗く（Sublime と同じ）
     c.barLine     = RGB(0x14, 0x14, 0x17);
@@ -145,6 +171,9 @@ void ApplyColors(int mode, COLORREF accent) {
     }
     c.findCur    = c.selBg;      // 今の一致の塗り（選択と同じ）
     c.findAccent = c.link;       // 検索欄の枠（入力中）と「見つかりません」
+    // コードのキーワードと HTML のタグ名は基準の色（ユーザー決定。ダークでは明るくした色）
+    c.syn[SC_KEYWORD] = c.link;
+    c.syn[SC_TAG]     = c.link;
 
     // 表の見出し：基準の色で塗り、文字は明るさに合わせて白か黒（ユーザー決定）
     c.tableHead = accent;

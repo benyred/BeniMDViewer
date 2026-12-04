@@ -26,6 +26,9 @@ void LoadSettings(Settings* s) {
     wchar_t face[LF_FACESIZE] = {};
     GetPrivateProfileStringW(kSection, L"FontFace", L"", face, LF_FACESIZE, path.c_str());
     s->fontFace = face;
+    wchar_t codeFace[LF_FACESIZE] = {};
+    GetPrivateProfileStringW(kSection, L"CodeFont", L"", codeFace, LF_FACESIZE, path.c_str());
+    s->codeFace = codeFace;
 
     wchar_t v[32] = {};
     GetPrivateProfileStringW(kSection, L"Theme", L"", v, ARRAYSIZE(v), path.c_str());
@@ -62,6 +65,7 @@ bool SaveSettings(const Settings& s) {
     const int theme = (s.theme >= 0 && s.theme < 3) ? s.theme : kThemeSystem;
     return WritePrivateProfileStringW(kSection, L"FontPx", v, path.c_str()) &&
            WritePrivateProfileStringW(kSection, L"FontFace", s.fontFace.c_str(), path.c_str()) &&
+           WritePrivateProfileStringW(kSection, L"CodeFont", s.codeFace.c_str(), path.c_str()) &&
            WritePrivateProfileStringW(kSection, L"Theme", kThemeNames[theme], path.c_str()) &&
            WritePrivateProfileStringW(kSection, L"Accent", accent, path.c_str()) &&
            WritePrivateProfileStringW(kSection, L"Language", LanguageCode(s.language), path.c_str());

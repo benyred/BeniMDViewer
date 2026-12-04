@@ -23,8 +23,9 @@ struct Fonts {
     ~Fonts() { Destroy(); }
 
     std::wstring face;      // 本文の書体（空なら Windows の UI と同じ書体）
+    std::wstring codeFace;  // コードの書体（空なら Consolas）
     // face が空なら Windows の UI の書体を使う
-    void Create(int dpi, int basePx, const std::wstring& face = L"");
+    void Create(int dpi, int basePx, const std::wstring& face = L"", const std::wstring& codeFace = L"");
     void Destroy();
     // base と同じ大きさ・太さの英字用フォント（Segoe UI）。日本語の書体は \ を ¥ の形で描くので、
     // 本文の \ だけはこれで描く。作ったものは覚えておき、Destroy で消す
@@ -58,6 +59,7 @@ struct LayoutItem {
     int link = -1;   // Document::links の添字
     bool spaceBefore = false;  // 元の文章で直前に空白があったか（コピー時に復元）
     int cell = -1;   // 表の行なら列の番号（コピー時にタブで区切る）
+    unsigned char syn = 0;   // コードブロックの色分け（syntax.h の SynClass。0 はふつうの文字色）
 };
 
 struct LayoutLine {
