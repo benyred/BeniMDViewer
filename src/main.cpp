@@ -13,6 +13,8 @@
 #include <vector>
 #include "markdown.h"
 #include "settings.h"
+#include "gfx.h"
+#include "lang.h"
 #include "theme.h"
 #include "view.h"
 
@@ -43,6 +45,8 @@ enum : UINT {
     IDM_NEXT_TAB, IDM_PREV_TAB, IDM_ABOUT, IDM_FIND, IDM_FIND_NEXT, IDM_FIND_PREV,
     IDM_SET_THEME, IDM_SET_FONT, IDM_SET_COLOR, IDM_SET_LANGUAGE, IDM_SET_RESET,
     IDM_THEME_LIGHT, IDM_THEME_DARK, IDM_THEME_SYSTEM,   // ThemeMode の順に並べる
+    IDM_LANG_SYSTEM, IDM_LANG_FIRST,                      // IDM_LANG_FIRST + Lang（kLangCount 個）
+    IDM_LANG_LAST = IDM_LANG_FIRST + kLangCount - 1,
     IDM_TAB_FIRST = 200,   // Alt+1 ～ Alt+9
 };
 
@@ -245,16 +249,31 @@ void LayoutMain(MainWindow* w) {
     }
 }
 
-// 検索欄の中の配置（入力欄の枠・件数・×）
-struct FindLayout { RECT box, edit, prev, next, count, close; };
+// ×（タブと検索欄の閉じるボタン）。(cx, cy) を中心に、半分の長さ a の斜め線2本をなめらかに描く
+void DrawCross(HDC hdc, const Fonts& f, int cx, int cy, int a, COLORREF c) {
+    const float x = cx + 0.5f, y = cy + 0.5f;   // ピクセルの中心を通す
+    const float wdt = std::max(1.0f, f.S(4) / 3.0f);   // GDI の 1px より少し太く（斜めの線は細く見えるため）
+    AaLine(hdc, x - a, y - a, x + a, y + a, wdt, c);
+    AaLine(hdc, x + a, y - a, x - a, y + a, wdt, c);
+}
+
+// 検索欄の中の配置（入力欄の枠・虫眼鏡・▼▲・件数・×）
+// [🔍 入力欄 ………… 2 / 12][▼][▲]  [×]。枠は ▼▲・× を除いた残りの幅いっぱいで、件数は枠の中の右端（Chrome と同じ）
+struct FindLayout { RECT box, icon, edit, prev, next, count, close; };
 FindLayout GetFindLayout(MainWindow* w) {
     RECT rc;
     GetClientRect(w->findBar, &rc);
     const Fonts& f = w->fonts;
     FindLayout L{};
     int m = f.S(7);
-    L.box = { f.S(10), m, f.S(10) + f.S(340), rc.bottom - m };
-    if (L.box.right > rc.right - f.S(360)) L.box.right = std::max(L.box.left + f.S(80), (LONG)rc.right - f.S(360));
+    int cs = f.S(26);
+    L.close = { rc.right - f.S(10) - cs, (rc.bottom - cs) / 2, rc.right - f.S(10), (rc.bottom + cs) / 2 };
+    // ▼▲ はタブ列の ◀▶ と同じ大きさ（幅 22・すき間なしで並べる）
+    const int aw = f.S(22), ah = f.S(24), ay = (rc.bottom - ah) / 2;
+    L.prev = { L.close.left - f.S(12) - aw, ay, L.close.left - f.S(12), ay + ah };
+    L.next = { L.prev.left - aw, ay, L.prev.left, ay + ah };
+    L.box = { f.S(10), m, std::max(f.S(10) + f.S(80), (int)L.next.left - f.S(6)), rc.bottom - m };
+    L.icon = { L.box.left, L.box.top, L.box.left + f.S(28), L.box.bottom };   // 虫眼鏡
     // 入力欄は文字の高さで、枠の縦中央に置く
     HDC hdc = GetDC(w->findBar);
     HGDIOBJ old = SelectObject(hdc, f.ui);
@@ -264,13 +283,15 @@ FindLayout GetFindLayout(MainWindow* w) {
     ReleaseDC(w->findBar, hdc);
     int eh = tm.tmHeight;
     int ey = (L.box.top + L.box.bottom - eh) / 2;
-    L.edit = { L.box.left + f.S(8), ey, L.box.right - f.S(8), ey + eh };
-    int cs = f.S(26);
-    L.close = { rc.right - f.S(10) - cs, (rc.bottom - cs) / 2, rc.right - f.S(10), (rc.bottom + cs) / 2 };
-    // 「Find」「Find Prev」ボタン（平らなボタン。入力欄のすぐ右。Sublime Text と同じ並び）
-    L.next = { L.box.right + f.S(8), L.box.top, L.box.right + f.S(8) + f.S(80), L.box.bottom };
-    L.prev = { L.next.right + f.S(6), L.box.top, L.next.right + f.S(6) + f.S(96), L.box.bottom };
-    L.count = { L.prev.right + f.S(14), 0, L.close.left - f.S(8), rc.bottom };
+    // 件数は右寄せで描く。幅は "999 / 999" が入る分を空けておく（件数が変わるたびに入力欄の幅が変わらないように）
+    HDC mdc = GetDC(w->findBar);
+    HGDIOBJ mo = SelectObject(mdc, f.ui);
+    SIZE cw = {};
+    GetTextExtentPoint32W(mdc, L"999 / 999", 9, &cw);
+    SelectObject(mdc, mo);
+    ReleaseDC(w->findBar, mdc);
+    L.count = { L.box.right - f.S(10) - cw.cx, L.box.top, L.box.right - f.S(10), L.box.bottom };
+    L.edit = { L.icon.right, ey, std::max((int)L.icon.right + f.S(40), (int)L.count.left - f.S(8)), ey + eh };
     return L;
 }
 
@@ -445,29 +466,44 @@ LRESULT CALLBACK FindBarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             SetTextColor(hdc, col);
             RECT cr = L.count;
-            DrawTextW(hdc, msgText.c_str(), -1, &cr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            DrawTextW(hdc, msgText.c_str(), -1, &cr, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
 
-            // 「Find」「Find Prev」：文字だけの平らなボタン。乗ると明るくなる。一致が無いときは文字を薄く
+            // 虫眼鏡（入力欄の頭。ユーザー作の search.svg。読めないときは GDI で丸と柄を描く）
+            const int iconN = f.S(16);
+            if (!DrawSvgIcon(hdc, kIconSearch, L.icon.left + (L.icon.right - L.icon.left - iconN) / 2 + f.S(1),
+                             (L.icon.top + L.icon.bottom - iconN) / 2, iconN, g_col.tabText, g_col.tabText)) {
+                int r = f.S(5);
+                int cx = L.icon.left + f.S(13), cy = (L.icon.top + L.icon.bottom) / 2 - f.S(1);
+                HPEN pen = CreatePen(PS_SOLID, std::max(1, f.S(3) / 2), g_col.tabText);
+                HGDIOBJ op = SelectObject(hdc, pen);
+                HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                Ellipse(hdc, cx - r, cy - r, cx + r + 1, cy + r + 1);
+                int d0 = r * 7 / 10;   // 丸の右下（45°）から柄を出す
+                MoveToEx(hdc, cx + d0 + 1, cy + d0 + 1, nullptr);
+                LineTo(hdc, cx + d0 + f.S(5), cy + d0 + f.S(5));
+                SelectObject(hdc, ob);
+                SelectObject(hdc, op);
+                DeleteObject(pen);
+            }
+
+            // ▼（次へ）▲（前へ）：言語に関係なく同じ形（Chrome などと同じ）。
+            // 描き方はタブ列の ◀▶ と同じ（ふだんは背景なし、乗ると角丸の背景。一致が無いときは三角を薄く）
             bool can = d && !d->findMatches.empty();
-            auto button = [&](RECT r, const wchar_t* label, int id) {
-                fill(r, can && w->findHot == id ? g_col.findBtnHot : g_col.findBtn);
-                SelectObject(hdc, f.ui);
-                SetTextColor(hdc, can ? g_col.tabTextAct : g_col.hint);
-                DrawTextW(hdc, label, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            auto button = [&](RECT r, bool down, int id) {
+                if (can && w->findHot == id) AaRoundRect(hdc, r, (float)f.S(3), g_col.tabHover);
+                int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+                int hw = f.S(5), hh = f.S(4);
+                int tip = down ? cy + hh : cy - hh, base = down ? cy - hh : cy + hh;
+                POINT tri[3] = { { cx, tip }, { cx - hw, base }, { cx + hw, base } };
+                AaPolygon(hdc, tri, 3, can ? g_col.tabText : g_col.arrowOff);
             };
-            button(L.next, L"Find", 2);
-            button(L.prev, L"Find Prev", 1);
+            button(L.next, true, 2);
+            button(L.prev, false, 1);
 
             // ×（タブの × と同じ描き方）
             if (w->findHot == 3) fill(L.close, g_col.closeHover);
             int cx = (L.close.left + L.close.right) / 2, cy = (L.close.top + L.close.bottom) / 2;
-            int a = f.S(5);
-            HPEN pen = CreatePen(PS_SOLID, std::max(1, f.S(1)), g_col.tabText);
-            HGDIOBJ op = SelectObject(hdc, pen);
-            MoveToEx(hdc, cx - a, cy - a, nullptr); LineTo(hdc, cx + a + 1, cy + a + 1);
-            MoveToEx(hdc, cx + a, cy - a, nullptr); LineTo(hdc, cx - a - 1, cy + a + 1);
-            SelectObject(hdc, op);
-            DeleteObject(pen);
+            DrawCross(hdc, f, cx, cy, f.S(5), g_col.tabText);
             SelectObject(hdc, oldFont);
         }
         EndPaint(hwnd, &ps);
@@ -1041,20 +1077,13 @@ void PaintTabBar(MainWindow* w, HDC hdc) {
     for (int k = 0; k < 2; ++k) {
         const RECT& a = w->arrowRects[k];
         bool on = ArrowEnabled(w, k);
-        if (on && (k == w->hoverArrow || k == w->pressArrow)) {
-            SelectObject(mem, GetStockObject(NULL_PEN));
-            SelectObject(mem, GetStockObject(DC_BRUSH));
-            SetDCBrushColor(mem, k == w->pressArrow ? g_col.closeHover : g_col.tabHover);
-            RoundRect(mem, a.left, a.top, a.right, a.bottom, f.S(6), f.S(6));
-        }
+        if (on && (k == w->hoverArrow || k == w->pressArrow))
+            AaRoundRect(mem, a, (float)f.S(3), k == w->pressArrow ? g_col.closeHover : g_col.tabHover);
         int cx = (a.left + a.right) / 2, cy = (a.top + a.bottom) / 2;
         int hw = f.S(4), hh = f.S(5);
         int tip = (k == 0) ? cx - hw : cx + hw, base = (k == 0) ? cx + hw : cx - hw;
         POINT tri[3] = { { tip, cy }, { base, cy - hh }, { base, cy + hh } };
-        SelectObject(mem, GetStockObject(NULL_PEN));
-        SelectObject(mem, GetStockObject(DC_BRUSH));
-        SetDCBrushColor(mem, on ? g_col.tabText : g_col.arrowOff);
-        Polygon(mem, tri, 3);
+        AaPolygon(mem, tri, 3, on ? g_col.tabText : g_col.arrowOff);
     }
     // タブは範囲の中だけに描く（入りきらないタブは端で切れる）
     IntersectClipRect(mem, w->tabAreaL, 0, w->tabAreaR, H);
@@ -1116,21 +1145,9 @@ void PaintTabBar(MainWindow* w, HDC hdc) {
 
         if ((act || hov) && !IsRectEmpty(&cr)) {
             RECT c = cr;
-            if (hov && w->hoverClose) {
-                SelectObject(mem, GetStockObject(NULL_PEN));
-                SelectObject(mem, GetStockObject(DC_BRUSH));
-                SetDCBrushColor(mem, g_col.closeHover);
-                Ellipse(mem, c.left, c.top, c.right + 1, c.bottom + 1);
-            }
-            int cx = (c.left + c.right) / 2, cy = (c.top + c.bottom) / 2, k = f.S(4);
-            HPEN pen = CreatePen(PS_SOLID, std::max(1, f.S(1)), g_col.tabText);
-            HGDIOBJ op = SelectObject(mem, pen);
-            MoveToEx(mem, cx - k, cy - k, nullptr);
-            LineTo(mem, cx + k + 1, cy + k + 1);
-            MoveToEx(mem, cx + k, cy - k, nullptr);
-            LineTo(mem, cx - k - 1, cy + k + 1);
-            SelectObject(mem, op);
-            DeleteObject(pen);
+            if (hov && w->hoverClose) AaEllipse(mem, c, g_col.closeHover);
+            int cx = (c.left + c.right) / 2, cy = (c.top + c.bottom) / 2;
+            DrawCross(mem, f, cx, cy, f.S(4), g_col.tabText);
         }
         RestoreDC(mem, saved);
     }
@@ -1179,7 +1196,7 @@ bool OpenFileIn(MainWindow* w, const std::wstring& raw) {
 
     auto doc = std::make_unique<Document>();
     if (!doc->Load(path)) {
-        std::wstring msg = L"ファイルを開けませんでした。\n" + path;
+        std::wstring msg = std::wstring(T(S_OPEN_FAILED)) + L"\n" + path;
         MessageBoxW(w->hwnd, msg.c_str(), kAppName, MB_OK | MB_ICONWARNING);
         return false;
     }
@@ -1192,8 +1209,11 @@ void OpenDialog(MainWindow* w) {
     std::vector<wchar_t> buf(32768, 0);
     OPENFILENAMEW ofn = { sizeof(ofn) };
     ofn.hwndOwner = w->hwnd;
-    ofn.lpstrFilter = L"Markdown (*.md;*.markdown;*.txt)\0*.md;*.markdown;*.mdown;*.txt\0"
-                      L"すべてのファイル (*.*)\0*.*\0";
+    // 種類の欄（"名前\0拡張子\0" の並び。最後は \0 が2つ）
+    std::wstring filter = std::wstring(L"Markdown (*.md;*.markdown;*.txt)") + L'\0' +
+                          L"*.md;*.markdown;*.mdown;*.txt" + L'\0' +
+                          T(S_FILTER_ALL) + L" (*.*)" + L'\0' + L"*.*" + L'\0';
+    ofn.lpstrFilter = filter.c_str();
     ofn.lpstrFile = buf.data();
     ofn.nMaxFile = (DWORD)buf.size();
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
@@ -1224,7 +1244,7 @@ void ReloadActive(MainWindow* w) {
     Document* d = w->Active();
     if (!d) return;
     if (!d->Reload()) {
-        MessageBoxW(w->hwnd, L"ファイルを読み直せませんでした。", kAppName, MB_OK | MB_ICONWARNING);
+        MessageBoxW(w->hwnd, T(S_RELOAD_FAILED), kAppName, MB_OK | MB_ICONWARNING);
         return;
     }
     RefreshView(w);
@@ -1240,7 +1260,7 @@ void OpenLink(MainWindow* w, std::wstring url) {
         RefreshView(w);   // 見出しの位置を確実に持っておく
         int y = d->AnchorY(PercentDecode(url.substr(1)));
         if (y < 0) {
-            std::wstring msg = L"リンク先の見出しが見つかりませんでした。\n" + url;
+            std::wstring msg = std::wstring(T(S_ANCHOR_NOT_FOUND)) + L"\n" + url;
             MessageBoxW(w->hwnd, msg.c_str(), kAppName, MB_OK | MB_ICONINFORMATION);
             return;
         }
@@ -1270,7 +1290,7 @@ void OpenLink(MainWindow* w, std::wstring url) {
 
     DWORD attr = GetFileAttributesW(target.c_str());
     if (attr == INVALID_FILE_ATTRIBUTES) {
-        std::wstring msg = L"リンク先が見つかりませんでした。\n" + target;
+        std::wstring msg = std::wstring(T(S_LINK_NOT_FOUND)) + L"\n" + target;
         MessageBoxW(w->hwnd, msg.c_str(), kAppName, MB_OK | MB_ICONINFORMATION);
         return;
     }
@@ -1353,8 +1373,11 @@ void ApplyThemeToAll() {
     }
 }
 
+void ApplyLanguageToAll();
+
 void ApplySettingsToAll() {
     ApplyThemeToAll();
+    ApplyLanguageToAll();
     for (MainWindow* w : g_windows) {
         SyncFonts(w);
         RefreshView(w);
@@ -1368,10 +1391,7 @@ void SaveSettingsOrWarn(HWND owner) {
     std::wstring dir = SettingsPath();
     size_t slash = dir.find_last_of(L"\\/");
     if (slash != std::wstring::npos) dir.erase(slash);
-    std::wstring msg = std::wstring(L"設定を保存できませんでした。\n") + kAppName +
-        L" のフォルダに書き込む権限がありません。\n" + dir + L"\n\n"
-        L"設定を保存するには、" + kAppName + L" を書き込めるフォルダ（ドキュメントの中など）へ移してください。\n"
-        L"今回の変更は、閉じるまでは使えます。";
+    std::wstring msg = Tf(S_SAVE_FAILED, L"{app}", kAppName, L"{dir}", dir);
     MessageBoxW(owner, msg.c_str(), kAppName, MB_OK | MB_ICONWARNING);
 }
 
@@ -1414,11 +1434,43 @@ void ChooseBodyFont(MainWindow* w) {
 
 // 「デフォルトに戻す」：設定をすべて最初の状態にする（タブごとの拡大はそのまま）
 void ResetSettings(MainWindow* w) {
-    int r = MessageBoxW(w->hwnd, L"設定をすべてデフォルトに戻しますか？", kAppName,
+    int r = MessageBoxW(w->hwnd, T(S_RESET_CONFIRM), kAppName,
                         MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2);
     if (r != IDOK) return;
     g_settings = Settings();
     ApplySettingsToAll();
+    SaveSettingsOrWarn(w->hwnd);
+}
+
+HMENU BuildMenu();
+
+// 言語を変えたあと、メニュー・画面の文字・書体・文書（"[画像: …]" などの文字）を作り直す
+void ApplyLanguageToAll() {
+    const int before = CurrentLanguage();
+    SetLanguage(g_settings.language);
+    if (CurrentLanguage() == before) return;
+    for (MainWindow* w : g_windows) {
+        HMENU old = GetMenu(w->hwnd);
+        SetMenu(w->hwnd, BuildMenu());
+        if (old) DestroyMenu(old);
+        // 画面の文字の書体は言語で変わる（中国語は Microsoft YaHei UI など）
+        w->fonts.Create(w->fonts.dpi, w->fonts.basePx, w->fonts.face);
+        SendMessageW(w->findEdit, WM_SETFONT, (WPARAM)w->fonts.ui, FALSE);
+        for (auto& d : w->tabs) d->Reload();   // 文書の中の "[画像: …]" などを今の言語で作り直す
+        LayoutTabs(w);
+        LayoutMain(w);
+        InvalidateRect(w->hwnd, nullptr, FALSE);
+        if (w->findBar) RedrawWindow(w->findBar, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        RefreshView(w);
+        InvalidateRect(w->view, nullptr, FALSE);
+    }
+}
+
+// 「言語」：Windows に合わせる / 日本語 / English …
+void SetLang(MainWindow* w, int lang) {
+    if (g_settings.language == lang) return;
+    g_settings.language = lang;
+    ApplyLanguageToAll();
     SaveSettingsOrWarn(w->hwnd);
 }
 
@@ -1490,53 +1542,57 @@ HMENU BuildMenu() {
     HMENU bar = CreateMenu();
 
     HMENU file = CreatePopupMenu();
-    AppendMenuW(file, MF_STRING, IDM_OPEN, L"開く(&O)...\tCtrl+O");
-    AppendMenuW(file, MF_STRING, IDM_NEW_WINDOW, L"新しいウィンドウ(&N)\tCtrl+N");
-    AppendMenuW(file, MF_STRING, IDM_RELOAD, L"再読み込み(&R)\tF5");
-    AppendMenuW(file, MF_STRING, IDM_REOPEN_TAB, L"閉じたタブを開き直す(&T)\tCtrl+Shift+T");
+    AppendMenuW(file, MF_STRING, IDM_OPEN, T(S_M_OPEN));
+    AppendMenuW(file, MF_STRING, IDM_NEW_WINDOW, T(S_M_NEW_WINDOW));
+    AppendMenuW(file, MF_STRING, IDM_RELOAD, T(S_M_RELOAD));
+    AppendMenuW(file, MF_STRING, IDM_REOPEN_TAB, T(S_M_REOPEN_TAB));
     AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(file, MF_STRING, IDM_CLOSE_TAB, L"タブを閉じる(&W)\tCtrl+W");
-    AppendMenuW(file, MF_STRING, IDM_CLOSE_WINDOW, L"ウィンドウを閉じる\tCtrl+Shift+W");
+    AppendMenuW(file, MF_STRING, IDM_CLOSE_TAB, T(S_M_CLOSE_TAB));
+    AppendMenuW(file, MF_STRING, IDM_CLOSE_WINDOW, T(S_M_CLOSE_WINDOW));
     AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(file, MF_STRING, IDM_EXIT, L"終了(&X)");
-    AppendMenuW(bar, MF_POPUP, (UINT_PTR)file, L"ファイル(&F)");
+    AppendMenuW(file, MF_STRING, IDM_EXIT, T(S_M_EXIT));
+    AppendMenuW(bar, MF_POPUP, (UINT_PTR)file, T(S_M_FILE));
 
     HMENU edit = CreatePopupMenu();
-    AppendMenuW(edit, MF_STRING, IDM_COPY, L"コピー(&C)\tCtrl+C");
-    AppendMenuW(edit, MF_STRING, IDM_SELECT_ALL, L"すべて選択(&A)\tCtrl+A");
+    AppendMenuW(edit, MF_STRING, IDM_COPY, T(S_M_COPY));
+    AppendMenuW(edit, MF_STRING, IDM_SELECT_ALL, T(S_M_SELECT_ALL));
     AppendMenuW(edit, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(edit, MF_STRING, IDM_FIND, L"検索(&F)\tCtrl+F");
-    AppendMenuW(edit, MF_STRING, IDM_FIND_NEXT, L"次を検索(&N)\tF3");
-    AppendMenuW(edit, MF_STRING, IDM_FIND_PREV, L"前を検索(&P)\tShift+F3");
-    AppendMenuW(bar, MF_POPUP, (UINT_PTR)edit, L"編集(&E)");
+    AppendMenuW(edit, MF_STRING, IDM_FIND, T(S_M_FIND));
+    AppendMenuW(edit, MF_STRING, IDM_FIND_NEXT, T(S_M_FIND_NEXT));
+    AppendMenuW(edit, MF_STRING, IDM_FIND_PREV, T(S_M_FIND_PREV));
+    AppendMenuW(bar, MF_POPUP, (UINT_PTR)edit, T(S_M_EDIT));
 
     HMENU view = CreatePopupMenu();
-    AppendMenuW(view, MF_STRING, IDM_ZOOM_IN, L"拡大(&I)\tCtrl++");
-    AppendMenuW(view, MF_STRING, IDM_ZOOM_OUT, L"縮小(&O)\tCtrl+-");
-    AppendMenuW(view, MF_STRING, IDM_ZOOM_RESET, L"元の大きさ(&R)\tCtrl+0");
+    AppendMenuW(view, MF_STRING, IDM_ZOOM_IN, T(S_M_ZOOM_IN));
+    AppendMenuW(view, MF_STRING, IDM_ZOOM_OUT, T(S_M_ZOOM_OUT));
+    AppendMenuW(view, MF_STRING, IDM_ZOOM_RESET, T(S_M_ZOOM_RESET));
     AppendMenuW(view, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(view, MF_STRING, IDM_NEXT_TAB, L"次のタブ\tCtrl+Tab");
-    AppendMenuW(view, MF_STRING, IDM_PREV_TAB, L"前のタブ\tCtrl+Shift+Tab");
-    AppendMenuW(bar, MF_POPUP, (UINT_PTR)view, L"表示(&V)");
+    AppendMenuW(view, MF_STRING, IDM_NEXT_TAB, T(S_M_NEXT_TAB));
+    AppendMenuW(view, MF_STRING, IDM_PREV_TAB, T(S_M_PREV_TAB));
+    AppendMenuW(bar, MF_POPUP, (UINT_PTR)view, T(S_M_VIEW));
 
     // 設定（自前の設定画面は作らず、Windows 標準の画面とメニューで選ぶ）。
-    // 言語はまだ作っていないので押せない状態
     HMENU set = CreatePopupMenu();
     HMENU theme = CreatePopupMenu();   // 選んでいるものには WM_INITMENUPOPUP で印を付ける
-    AppendMenuW(theme, MF_STRING, IDM_THEME_LIGHT, L"ライト(&L)");
-    AppendMenuW(theme, MF_STRING, IDM_THEME_DARK, L"ダーク(&D)");
-    AppendMenuW(theme, MF_STRING, IDM_THEME_SYSTEM, L"Windows に合わせる(&W)");
-    AppendMenuW(set, MF_POPUP, (UINT_PTR)theme, L"テーマ(&T)");
-    AppendMenuW(set, MF_STRING, IDM_SET_FONT, L"フォント(&F)...");
-    AppendMenuW(set, MF_STRING, IDM_SET_COLOR, L"基準の色(&C)...");
-    AppendMenuW(set, MF_STRING | MF_GRAYED, IDM_SET_LANGUAGE, L"言語(&L)");
+    AppendMenuW(theme, MF_STRING, IDM_THEME_LIGHT, T(S_M_THEME_LIGHT));
+    AppendMenuW(theme, MF_STRING, IDM_THEME_DARK, T(S_M_THEME_DARK));
+    AppendMenuW(theme, MF_STRING, IDM_THEME_SYSTEM, T(S_M_FOLLOW_WINDOWS));
+    AppendMenuW(set, MF_POPUP, (UINT_PTR)theme, T(S_M_THEME));
+    AppendMenuW(set, MF_STRING, IDM_SET_FONT, T(S_M_FONT));
+    AppendMenuW(set, MF_STRING, IDM_SET_COLOR, T(S_M_ACCENT));
+    HMENU lang = CreatePopupMenu();   // 選んでいるものには WM_INITMENUPOPUP で印を付ける
+    AppendMenuW(lang, MF_STRING, IDM_LANG_SYSTEM, T(S_M_FOLLOW_WINDOWS));
+    AppendMenuW(lang, MF_SEPARATOR, 0, nullptr);
+    for (int i = 0; i < kLangCount; ++i)   // 言語の名前は、その言語自身の書き方
+        AppendMenuW(lang, MF_STRING, IDM_LANG_FIRST + i, LanguageName(i));
+    AppendMenuW(set, MF_POPUP, (UINT_PTR)lang, T(S_M_LANGUAGE));
     AppendMenuW(set, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(set, MF_STRING, IDM_SET_RESET, L"デフォルトに戻す(&D)");
-    AppendMenuW(bar, MF_POPUP, (UINT_PTR)set, L"設定(&S)");
+    AppendMenuW(set, MF_STRING, IDM_SET_RESET, T(S_M_RESET));
+    AppendMenuW(bar, MF_POPUP, (UINT_PTR)set, T(S_M_SETTINGS));
 
     HMENU help = CreatePopupMenu();
-    AppendMenuW(help, MF_STRING, IDM_ABOUT, L"BeniMD Viewer について(&A)");
-    AppendMenuW(bar, MF_POPUP, (UINT_PTR)help, L"ヘルプ(&H)");
+    AppendMenuW(help, MF_STRING, IDM_ABOUT, Tf(S_M_ABOUT, L"{app}", kAppName).c_str());
+    AppendMenuW(bar, MF_POPUP, (UINT_PTR)help, T(S_M_HELP));
     return bar;
 }
 
@@ -1603,16 +1659,21 @@ void OnCommand(MainWindow* w, UINT id) {
     case IDM_THEME_LIGHT:
     case IDM_THEME_DARK:
     case IDM_THEME_SYSTEM: SetTheme(w, (int)(id - IDM_THEME_LIGHT)); break;
+    case IDM_LANG_SYSTEM:  SetLang(w, kLangSystem); break;
     case IDM_SET_RESET:    ResetSettings(w); break;
-    case IDM_ABOUT:
-        MessageBoxW(w->hwnd,
-            // 使い方（ショートカットキー）は各メニューに書いてあるので、ここは名前とバージョンだけ
-            L"BeniMD Viewer\n"
-            L"バージョン 0.1.0\n\n"
-            L"タブで開ける軽量 Markdown ビューア",
-            L"BeniMD Viewer について", MB_OK | MB_ICONINFORMATION);
+    case IDM_ABOUT: {
+        // 使い方（ショートカットキー）は各メニューに書いてあるので、ここは名前とバージョンだけ
+        std::wstring text = std::wstring(kAppName) + L"\n" + T(S_ABOUT_VERSION) + L" 0.1.0\n\n" +
+                            T(S_ABOUT_DESC);
+        std::wstring title = StripMenuText(Tf(S_M_ABOUT, L"{app}", kAppName));
+        MessageBoxW(w->hwnd, text.c_str(), title.c_str(), MB_OK | MB_ICONINFORMATION);
         break;
+    }
     default:
+        if (id >= IDM_LANG_FIRST && id <= IDM_LANG_LAST) {
+            SetLang(w, (int)(id - IDM_LANG_FIRST));
+            break;
+        }
         if (id >= IDM_TAB_FIRST && id < IDM_TAB_FIRST + 9 && n > 0) {
             int k = (int)(id - IDM_TAB_FIRST);
             ActivateTab(w, k == 8 ? n - 1 : std::min(k, n - 1));   // Alt+9 は最後のタブ
@@ -1690,7 +1751,7 @@ void PaintView(MainWindow* w, HWND hwnd) {
             HGDIOBJ of = SelectObject(mem, w->fonts.ui);
             SetBkMode(mem, TRANSPARENT);
             SetTextColor(mem, g_col.hint);
-            const wchar_t* hint = L"Markdown ファイルをここにドロップしてください\nCtrl+O でも開けます";
+            const wchar_t* hint = T(S_DROP_HINT);
             RECT tr = rc;
             DrawTextW(mem, hint, -1, &tr, DT_CENTER | DT_CALCRECT | DT_NOPREFIX);
             int th = tr.bottom - tr.top;
@@ -2005,8 +2066,8 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ClientToScreen(hwnd, &pt);
         }
         HMENU m = CreatePopupMenu();
-        AppendMenuW(m, MF_STRING | (d->HasSelection() ? 0 : MF_GRAYED), IDM_COPY, L"コピー(&C)\tCtrl+C");
-        AppendMenuW(m, MF_STRING, IDM_SELECT_ALL, L"すべて選択(&A)\tCtrl+A");
+        AppendMenuW(m, MF_STRING | (d->HasSelection() ? 0 : MF_GRAYED), IDM_COPY, T(S_M_COPY));
+        AppendMenuW(m, MF_STRING, IDM_SELECT_ALL, T(S_M_SELECT_ALL));
         UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
         DestroyMenu(m);
         if (cmd) OnCommand(w, cmd);
@@ -2100,6 +2161,10 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         // テーマのサブメニューなら、選んでいるものに丸印を付ける（他のメニューでは何も起きない）
         CheckMenuRadioItem((HMENU)wp, IDM_THEME_LIGHT, IDM_THEME_SYSTEM,
                            IDM_THEME_LIGHT + g_settings.theme, MF_BYCOMMAND);
+        CheckMenuRadioItem((HMENU)wp, IDM_LANG_SYSTEM, IDM_LANG_LAST,
+                           g_settings.language == kLangSystem ? IDM_LANG_SYSTEM
+                                                              : IDM_LANG_FIRST + g_settings.language,
+                           MF_BYCOMMAND);
         return 0;
 
     case WM_SETTINGCHANGE:
@@ -2433,6 +2498,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     g_settings.fontPx = std::min(std::max(g_settings.fontPx, kMinFontPx), kMaxFontPx);
     ApplyColors(g_settings.theme, g_settings.accent);
     if (g_col.dark) ApplyMenuTheme();
+    SetLanguage(g_settings.language);
 
     WNDCLASSEXW wc = { sizeof(wc) };
     wc.style = CS_DBLCLKS;

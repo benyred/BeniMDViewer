@@ -38,6 +38,8 @@ void LoadSettings(Settings* s) {
         unsigned long rgb = wcstoul(v + 1, &end, 16);
         if (end && *end == 0) s->accent = RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
     }
+    GetPrivateProfileStringW(kSection, L"Language", L"system", v, ARRAYSIZE(v), path.c_str());
+    s->language = LanguageFromCode(v);
 }
 
 bool SaveSettings(const Settings& s) {
@@ -61,5 +63,6 @@ bool SaveSettings(const Settings& s) {
     return WritePrivateProfileStringW(kSection, L"FontPx", v, path.c_str()) &&
            WritePrivateProfileStringW(kSection, L"FontFace", s.fontFace.c_str(), path.c_str()) &&
            WritePrivateProfileStringW(kSection, L"Theme", kThemeNames[theme], path.c_str()) &&
-           WritePrivateProfileStringW(kSection, L"Accent", accent, path.c_str());
+           WritePrivateProfileStringW(kSection, L"Accent", accent, path.c_str()) &&
+           WritePrivateProfileStringW(kSection, L"Language", LanguageCode(s.language), path.c_str());
 }

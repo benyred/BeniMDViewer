@@ -6,6 +6,15 @@
 // マニフェスト（ID 1 = CREATEPROCESS_MANIFEST_RESOURCE_ID、種類 24 = RT_MANIFEST）
 1 24 "app.manifest"
 
+// アイコンの SVG（ユーザー作。原本は md-viewer\SVG。gfx.h の SvgIcon の順に 101 から）。
+// 色を書いていない部分は基準の色などに、"#ccc" はテーマの灰色に、描くときに置き換える
+101 RCDATA "icons/copy.svg"
+102 RCDATA "icons/copied.svg"
+103 RCDATA "icons/check.svg"
+104 RCDATA "icons/checked.svg"
+105 RCDATA "icons/image.svg"
+106 RCDATA "icons/search.svg"
+
 // exe の情報（エクスプローラーの「プロパティ」→「詳細」に出る）
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION     0,1,0,0

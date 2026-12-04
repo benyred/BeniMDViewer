@@ -24,7 +24,7 @@ struct Colors {
     // ---- タブ列・検索欄・ツールチップ（main.cpp）----
     COLORREF barBg, barLine, tabHover, tabActive, tabText, tabTextAct;
     COLORREF closeHover, hint, arrowOff, marker;
-    COLORREF findAccent, findBtn, findBtnHot, editBg;
+    COLORREF findAccent, editBg;
     COLORREF tipBorder;
 };
 

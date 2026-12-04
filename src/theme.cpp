@@ -78,8 +78,6 @@ void SetNeutralLight(Colors& c) {
     c.hint        = RGB(140, 148, 158);
     c.arrowOff    = RGB(188, 194, 201);     // 動かせないときの ◀▶
     c.marker      = RGB(150, 157, 166);     // 隠れたタブの縦線
-    c.findBtn     = RGB(236, 239, 243);
-    c.findBtnHot  = RGB(248, 249, 251);
     c.editBg      = RGB(255, 255, 255);
     c.tipBorder   = RGB(170, 176, 184);
 }
@@ -114,8 +112,6 @@ void SetNeutralDark(Colors& c) {
     c.hint        = RGB(0x75, 0x75, 0x7D);
     c.arrowOff    = RGB(0x45, 0x45, 0x4C);
     c.marker      = RGB(0x6A, 0x6A, 0x72);
-    c.findBtn     = RGB(0x3A, 0x3A, 0x40);
-    c.findBtnHot  = RGB(0x45, 0x45, 0x4C);
     c.editBg      = RGB(0x23, 0x23, 0x27);
     c.tipBorder   = RGB(0x55, 0x55, 0x5D);
 }

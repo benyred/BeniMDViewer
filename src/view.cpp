@@ -1,6 +1,8 @@
 #include "view.h"
 #include "image.h"
 #include "theme.h"
+#include "lang.h"
+#include "gfx.h"
 #include <algorithm>
 #include <cctype>
 #include <climits>
@@ -82,7 +84,11 @@ void Fonts::Create(int newDpi, int newBasePx, const std::wstring& newFace) {
     SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi);
     const wchar_t* face = !newFace.empty() ? newFace.c_str()
                         : (ncm.lfMessageFont.lfFaceName[0] ? ncm.lfMessageFont.lfFaceName : L"Segoe UI");
-    ui = CreateFontIndirectW(&ncm.lfMessageFont);
+    LOGFONTW uiLf = ncm.lfMessageFont;
+    // 画面の文字（タブ列・検索欄など）は言語に合った書体で描く（中国語の簡体字を日本語の書体で描くと □ になる字があるため）
+    if (const wchar_t* uiFace = UiFaceForLanguage())
+        if (FontExists(uiFace)) wcsncpy_s(uiLf.lfFaceName, uiFace, _TRUNCATE);
+    ui = CreateFontIndirectW(&uiLf);
 
     int px = S(basePx);
     normal     = MakeFont(px, FW_NORMAL, false, face);
@@ -938,7 +944,7 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                     }
                 };
                 if (!r.alt.empty()) addText(r.alt, baseFlags);
-                addText(missing ? L"画像が見つかりません: " + r.src : r.src, IF_MUTED);
+                addText(missing ? T(S_IMAGE_MISSING) + r.src : r.src, IF_MUTED);
                 FM m = fm(f.normal);
                 const int rowH = m.h + f.S(2);
                 const int textH = rowH * (int)texts.size();
@@ -1142,6 +1148,9 @@ static void DrawImageIcon(HDC hdc, int x0, int y0, int n, COLORREF c) {
 // タスクリストのチェックボックス（ユーザー指定：枠 #ccc・中 #fff・チェック #e50b60）
 // 角丸の枠は、枠色の角丸を塗ってから内側を白で塗って作る（枠の太さが均一になる）
 static void DrawTaskBox(HDC hdc, int x, int y, int side, bool checked) {
+    // ユーザー作の SVG（check.svg / checked.svg）。枠の #ccc はテーマの灰色、チェックは基準の色
+    if (DrawSvgIcon(hdc, checked ? kIconChecked : kIconCheck, x, y, side, g_col.link, g_col.taskBorder))
+        return;
     const int bw = std::max(1, (int)std::lround(side / 8.0));   // 枠の太さ
     const int rad = std::max(2, (int)std::lround(side * 0.45));  // 角丸の直径
     HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
@@ -1179,8 +1188,11 @@ static void DrawCopyButton(HDC hdc, const Fonts& f, RECT r, bool done) {
 
     int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
     int n = f.S(16);
-    if (done) DrawCheckIcon(hdc, cx - n / 2, cy - n / 2, n, g_col.link);
-    else DrawCopyIcon(hdc, cx - n / 2, cy - n / 2, n, g_col.link);
+    // ユーザー作の SVG（読めないときはコードで描く）
+    if (!DrawSvgIcon(hdc, done ? kIconCopied : kIconCopy, cx - n / 2, cy - n / 2, n, g_col.link, g_col.link)) {
+        if (done) DrawCheckIcon(hdc, cx - n / 2, cy - n / 2, n, g_col.link);
+        else DrawCopyIcon(hdc, cx - n / 2, cy - n / 2, n, g_col.link);
+    }
     SelectObject(hdc, oldPen);
     SelectObject(hdc, oldBrush);
     DeleteObject(border);
@@ -1255,8 +1267,9 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
                 FillColor(hdc, ll.x1 - thin, t, ll.x1, b, g_col.rule);
                 const int iconH = f.S(32);
                 const bool missing = im && im->state == DocImage::Missing;
-                DrawImageIcon(hdc, ll.x0 + f.S(8), top + ll.subH, iconH,
-                              missing ? g_col.scrollThumb : g_col.link);
+                const COLORREF ic = missing ? g_col.scrollThumb : g_col.link;
+                if (!DrawSvgIcon(hdc, kIconImage, ll.x0 + f.S(8), top + ll.subH, iconH, ic, ic))
+                    DrawImageIcon(hdc, ll.x0 + f.S(8), top + ll.subH, iconH, ic);
             }
             break;
         }

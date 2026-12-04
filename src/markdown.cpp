@@ -1,4 +1,5 @@
 #include "markdown.h"
+#include "lang.h"
 #include <windows.h>
 #include <cwctype>
 #include <cwchar>
@@ -579,7 +580,7 @@ std::vector<InlineRun> ParseInline(const std::wstring& s) {
                     flush();
                     if (img) {
                         InlineRun r;
-                        r.text = L"[画像: " + (label.empty() ? url : label) + L"]";
+                        r.text = L"[" + std::wstring(T(S_IMAGE)) + L": " + (label.empty() ? url : label) + L"]";
                         r.link = true;
                         r.url = url;
                         r.image = true;
