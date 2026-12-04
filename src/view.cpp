@@ -1,6 +1,9 @@
 #include "view.h"
+#include "image.h"
 #include <algorithm>
+#include <cctype>
 #include <climits>
+#include <cstdlib>
 #include <cmath>
 #include <cwchar>
 #include <cwctype>
@@ -180,6 +183,81 @@ int Document::AnchorY(const std::wstring& id) const {
     return -1;
 }
 
+std::wstring FullPath(const std::wstring& p) {
+    wchar_t buf[4096];
+    DWORD n = GetFullPathNameW(p.c_str(), ARRAYSIZE(buf), buf, nullptr);
+    return (n > 0 && n < ARRAYSIZE(buf)) ? std::wstring(buf) : p;
+}
+
+// %E3%81%82 のような URL エンコードを戻す
+std::wstring PercentDecode(const std::wstring& s) {
+    if (s.find(L'%') == std::wstring::npos) return s;
+    int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0, nullptr, nullptr);
+    std::string u(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), &u[0], n, nullptr, nullptr);
+    std::string d;
+    for (size_t i = 0; i < u.size(); ++i) {
+        if (u[i] == '%' && i + 2 < u.size() && isxdigit((unsigned char)u[i + 1]) &&
+            isxdigit((unsigned char)u[i + 2])) {
+            d += (char)strtol(u.substr(i + 1, 2).c_str(), nullptr, 16);
+            i += 2;
+        } else {
+            d += u[i];
+        }
+    }
+    int wn = MultiByteToWideChar(CP_UTF8, 0, d.c_str(), (int)d.size(), nullptr, 0);
+    std::wstring w(wn, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, d.c_str(), (int)d.size(), &w[0], wn);
+    return w;
+}
+
+static bool IsWebUrl(const std::wstring& s) {
+    return _wcsnicmp(s.c_str(), L"http://", 7) == 0 || _wcsnicmp(s.c_str(), L"https://", 8) == 0 ||
+           _wcsnicmp(s.c_str(), L"//", 2) == 0;
+}
+
+// md に書かれた画像のパスを、md ファイルの場所から見た絶対パスにする
+static std::wstring ResolveImagePath(const std::wstring& docPath, std::wstring src) {
+    size_t cut = src.find_first_of(L"#?");
+    if (cut != std::wstring::npos) src.erase(cut);
+    if (_wcsnicmp(src.c_str(), L"file:///", 8) == 0) src = src.substr(8);
+    src = PercentDecode(src);
+    std::replace(src.begin(), src.end(), L'/', L'\\');
+    if (src.empty()) return src;
+    bool absolute = src.size() >= 2 && (src[1] == L':' || (src[0] == L'\\' && src[1] == L'\\'));
+    if (absolute) return src;
+    size_t slash = docPath.find_last_of(L"\\/");
+    std::wstring dir = (slash == std::wstring::npos) ? L"." : docPath.substr(0, slash);
+    return FullPath(dir + L"\\" + src);
+}
+
+int Document::ImageIndex(const std::wstring& src) const {
+    for (size_t i = 0; i < images.size(); ++i) if (images[i].src == src) return (int)i;
+    return -1;
+}
+
+void Document::LoadImages() {
+    images.clear();
+    for (const Block& b : blocks) {
+        for (const InlineRun& r : b.runs) {
+            if (!r.image || ImageIndex(r.src) >= 0) continue;
+            DocImage im;
+            im.src = r.src;
+            if (!IsWebUrl(r.src) && !r.src.empty() && _wcsnicmp(r.src.c_str(), L"data:", 5) != 0) {
+                im.file = ResolveImagePath(path, r.src);
+                im.mtime = GetMTime(im.file);
+                DWORD attr = GetFileAttributesW(im.file.c_str());
+                if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY))
+                    im.state = DocImage::Missing;
+                else if (LoadImagePixels(im.file, &im.w, &im.h, &im.px, kBg))
+                    im.state = DocImage::Shown;
+                // 読めない形式（SVG など）は外部画像と同じ扱い（クリックでブラウザで開く）
+            }
+            images.push_back(std::move(im));
+        }
+    }
+}
+
 bool Document::Load(const std::wstring& p) {
     bool ok = false;
     std::wstring text = ReadTextFile(p, &ok);
@@ -191,6 +269,7 @@ bool Document::Load(const std::wstring& p) {
     MakeHeadingIds(blocks, &headingIds);
     headingY.clear();
     mtime = GetMTime(p);
+    LoadImages();
     lines.clear();
     links.clear();
     codeBoxes.clear();
@@ -206,7 +285,14 @@ bool Document::ChangedOnDisk() const {
     if (path.empty()) return false;
     FILETIME now = GetMTime(path);
     if (now.dwLowDateTime == 0 && now.dwHighDateTime == 0) return false;
-    return CompareFileTime(&now, &mtime) != 0;
+    if (CompareFileTime(&now, &mtime) != 0) return true;
+    // 画像を描き直した・置いた・消したときも読み直す
+    for (const DocImage& im : images) {
+        if (im.file.empty()) continue;
+        FILETIME t = GetMTime(im.file);
+        if (CompareFileTime(&t, &im.mtime) != 0) return true;
+    }
+    return false;
 }
 
 bool Document::Reload() {
@@ -247,6 +333,11 @@ std::vector<Tok> Tokenize(const std::vector<InlineRun>& runs) {
     std::vector<Tok> toks;
     bool pendingSpace = false;
     for (const InlineRun& r : runs) {
+        if (r.image) {   // 画像は1つの塊（本文では独立した行、表の中では "[画像: …]" の文字）
+            toks.push_back({ r.text, &r, pendingSpace });
+            pendingSpace = false;
+            continue;
+        }
         if (r.code) {
             // 日本語とそれ以外で塊を分ける（日本語用の書体だと \ が ¥ に見えるため、英数字は Consolas で描く）
             size_t pos = 0;
@@ -790,9 +881,113 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
             lineHas = false;
         };
 
+        // 画像は独立した行に置く。前に文字があればそこで改行する。
+        // 表示できない画像（ネット・読めない形式・見つからない）は、アイコンと説明・URL の枠にする
+        auto placeImage = [&](const InlineRun& r) {
+            if (lineHas) finish(true);
+            const int idx = ImageIndex(r.src);
+            const DocImage* im = idx >= 0 ? &images[idx] : nullptr;
+            const bool wrapped = r.url != r.src;   // [![説明](画像)](リンク先)
+            const int vpad = f.S(4);
+            LayoutLine ll;
+            ll.kind = LineKind::Image;
+            ll.y = y;
+            ll.quoteX = quoteX;
+            ll.gapBefore = cur.gapBefore;
+            ll.items = std::move(cur.items);   // リストの行頭記号（・や 1.）だけが入っている
+            ll.image = idx;
+            ll.padY = vpad;
+            ll.x0 = indent;
+
+            if (im && im->state == DocImage::Shown) {
+                // ブラウザと同じく、画面の拡大率と文字の拡大に合わせる。本文の幅より大きければ縮める
+                int w = std::max(1, MulDiv(f.S(im->w), f.basePx, 16));
+                int h = std::max(1, MulDiv(f.S(im->h), f.basePx, 16));
+                const int maxW = std::max(1, right - indent);
+                if (w > maxW) { h = std::max(1, MulDiv(h, maxW, w)); w = maxW; }
+                ll.x1 = indent + w;
+                ll.h = h + 2 * vpad;
+                ll.link = wrapped ? linkIndex(r.url) : -1;
+            } else {
+                const bool missing = im && im->state == DocImage::Missing;
+                const int iconH = f.S(32);   // 32px 固定の正方形（SVG\image.svg の 32x32。文字の拡大には合わせない）
+                const int iconW = iconH;
+                const int bp = f.S(8);
+                const int tx = indent + bp + iconW + f.S(10);
+                // 説明と URL は、枠に収まらなければ文字単位で折り返して全部見せる
+                // （「…」で切ると URL の後ろが隠れ、怪しい URL に気づけないため）。
+                // 1段ごとに1つの塊にし、cell に段の番号を入れる（選択や検索の強調を段ごとに分けるため）
+                const int maxW = std::max(f.S(40), right - bp - f.S(4) - tx);
+                std::vector<LayoutItem> texts;
+                auto addText = [&](std::wstring s, unsigned flags) {
+                    bool first = true;
+                    while (!s.empty()) {
+                        size_t take = s.size();
+                        if (measure(f.normal, s) > maxW && s.size() > 1) {
+                            select(f.normal);
+                            int fit = 0;
+                            SIZE sz{};
+                            GetTextExtentExPointW(hdc, s.c_str(), (int)s.size(), maxW, &fit, nullptr, &sz);
+                            fit = std::min(std::max(fit, 1), (int)s.size() - 1);
+                            if (fit > 1 && IS_LOW_SURROGATE(s[fit])) fit--;
+                            take = (size_t)fit;
+                        }
+                        LayoutItem it;
+                        it.text = s.substr(0, take);
+                        it.font = f.normal;
+                        it.flags = flags;
+                        it.x = tx;
+                        it.w = measure(f.normal, it.text);
+                        it.spaceBefore = first && !texts.empty();   // 折り返しの続きは空白なしでつなぐ
+                        it.cell = (int)texts.size();
+                        texts.push_back(std::move(it));
+                        s.erase(0, take);
+                        first = false;
+                    }
+                };
+                if (!r.alt.empty()) addText(r.alt, baseFlags);
+                addText(missing ? L"画像が見つかりません: " + r.src : r.src, IF_MUTED);
+                FM m = fm(f.normal);
+                const int rowH = m.h + f.S(2);
+                const int textH = rowH * (int)texts.size();
+                const int innerH = std::max(iconH, textH);
+                ll.h = innerH + 2 * bp + 2 * vpad;
+                // アイコンは、文字が2段までなら上下中央、それより多ければ枠の上側にそろえる
+                ll.subH = vpad + bp + (textH > iconH ? 0 : (innerH - iconH) / 2);
+                int textR = tx;
+                for (size_t k = 0; k < texts.size(); ++k) {
+                    LayoutItem& it = texts[k];
+                    it.asc = m.asc;
+                    it.h = m.h;
+                    it.dy = vpad + bp + (innerH - textH) / 2 + (int)k * rowH + f.S(1);
+                    textR = std::max(textR, it.x + it.w);
+                    ll.items.push_back(std::move(it));
+                }
+                ll.x1 = std::min(right, textR + bp + f.S(4));
+                ll.x1 = std::max(ll.x1, std::min(right, tx + bp));
+                ll.link = (wrapped || !missing) ? linkIndex(r.url) : -1;
+            }
+            // 行頭記号は画像の上端の文字の高さにそろえる
+            for (LayoutItem& it : ll.items) {
+                if (!(it.flags & IF_PREFIX)) continue;
+                FM m = fm(it.font);
+                it.asc = m.asc;
+                it.h = m.h;
+                it.dy = vpad;
+            }
+            y += ll.h;
+            lines.push_back(std::move(ll));
+            cur = LayoutLine();
+            cur.kind = LineKind::Text;
+            cur.quoteX = quoteX;
+            x = indent;
+            lineHas = false;
+        };
+
         std::vector<Tok> toks = Tokenize(b.runs);
         for (const Tok& t : toks) {
             const InlineRun& r = *t.run;
+            if (r.image) { placeImage(r); continue; }
             HFONT font = heading ? baseFont : f.Get(r.bold, r.italic);
             if (r.code) {
                 bool ja = std::any_of(t.text.begin(), t.text.end(), codeJa);
@@ -921,6 +1116,36 @@ static void DrawCheckIcon(HDC hdc, int x0, int y0, int n, COLORREF c) {
     DeleteObject(pen);
 }
 
+// 外部画像のアイコン（ユーザー作の SVG\image.svg。viewBox 32x32 の座標をそのまま使う）
+// n は一辺（コピーアイコンと同じ正方形の枠）。中の絵は 30x20 の 3:2。
+// 山の斜めの線は、登り同士・下り同士が平行になっている
+static void DrawImageIcon(HDC hdc, int x0, int y0, int n, COLORREF c) {
+    auto P = [n](double v) { return (int)std::lround(v * n / 32.0); };
+    // 枠：外 1〜31 × 6〜26、内 3〜29 × 8〜24
+    int l = x0 + P(1), t = y0 + P(6), r = x0 + P(31), b = y0 + P(26);
+    int il = x0 + P(3), it = y0 + P(8), ir = x0 + P(29), ib = y0 + P(24);
+    FillColor(hdc, l, t, r, it, c);
+    FillColor(hdc, l, ib, r, b, c);
+    FillColor(hdc, l, it, il, ib, c);
+    FillColor(hdc, ir, it, r, ib, c);
+
+    HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
+    HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(DC_BRUSH));
+    SetDCBrushColor(hdc, c);
+    // 太陽：中心 (10.74, 13.51)、半径 3.2（NULL_PEN の図形は右下が 1px 小さくなるので +1）
+    Ellipse(hdc, x0 + P(10.74 - 3.2), y0 + P(13.51 - 3.2), x0 + P(10.74 + 3.2) + 1, y0 + P(13.51 + 3.2) + 1);
+    // 山
+    static const double kMountain[][2] = {
+        { 17.45, 24.46 }, { 29.81, 24.46 }, { 29.81, 20.49 }, { 22.09, 15.41 }, { 12.89, 21.46 },
+        { 8.79, 18.76 }, { 1.86, 23.33 }, { 1.86, 24.46 }, { 8.33, 24.46 } };
+    POINT pts[ARRAYSIZE(kMountain)];
+    for (size_t i = 0; i < ARRAYSIZE(kMountain); ++i)
+        pts[i] = { x0 + P(kMountain[i][0]), y0 + P(kMountain[i][1]) };
+    Polygon(hdc, pts, (int)ARRAYSIZE(pts));
+    SelectObject(hdc, oldPen);
+    SelectObject(hdc, oldBrush);
+}
+
 // タスクリストのチェックボックス（ユーザー指定：枠 #ccc・中 #fff・チェック #e50b60）
 // 角丸の枠は、枠色の角丸を塗ってから内側を白で塗って作る（枠の太さが均一になる）
 static void DrawTaskBox(HDC hdc, int x, int y, int side, bool checked) {
@@ -1010,6 +1235,35 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
             }
             break;
         }
+        case LineKind::Image: {
+            const DocImage* im = ll.image >= 0 ? &images[ll.image] : nullptr;
+            const int t = top + ll.padY, b = top + ll.h - ll.padY;
+            if (im && im->state == DocImage::Shown) {
+                BITMAPINFO bi{};
+                bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+                bi.bmiHeader.biWidth = im->w;
+                bi.bmiHeader.biHeight = -im->h;   // 上から下の順
+                bi.bmiHeader.biPlanes = 1;
+                bi.bmiHeader.biBitCount = 32;
+                bi.bmiHeader.biCompression = BI_RGB;
+                int oldMode = SetStretchBltMode(hdc, HALFTONE);
+                SetBrushOrgEx(hdc, 0, 0, nullptr);
+                StretchDIBits(hdc, ll.x0, t, ll.x1 - ll.x0, b - t, 0, 0, im->w, im->h,
+                              im->px.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
+                SetStretchBltMode(hdc, oldMode);
+            } else {
+                // 外部画像の枠（見つからない画像はアイコンを薄く）
+                FillColor(hdc, ll.x0, t, ll.x1, t + thin, kRule);
+                FillColor(hdc, ll.x0, b - thin, ll.x1, b, kRule);
+                FillColor(hdc, ll.x0, t, ll.x0 + thin, b, kRule);
+                FillColor(hdc, ll.x1 - thin, t, ll.x1, b, kRule);
+                const int iconH = f.S(32);
+                const bool missing = im && im->state == DocImage::Missing;
+                DrawImageIcon(hdc, ll.x0 + f.S(8), top + ll.subH, iconH,
+                              missing ? kScrollThumb : kLink);
+            }
+            break;
+        }
         default:
             break;
         }
@@ -1054,6 +1308,16 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
                 int by = top + ll.padY + SubLine(ll, item) * ll.subH;
                 FillColor(hdc, sx, by, ex, by + ll.subH, kSelBg);
             }
+        } else if (sel && ll.kind == LineKind::Image && li >= selS.line && li <= selE.line) {
+            // 外部画像の枠は文字が段に分かれるので、段ごとに選ばれた部分だけを塗る
+            for (int ii = 0; ii < (int)ll.items.size(); ++ii) {
+                const LayoutItem& item = ll.items[ii];
+                TextPos from = std::max(TextPos{ li, ii, 0 }, selS);
+                TextPos to = std::min(TextPos{ li, ii, (int)item.text.size() }, selE);
+                if (!(from < to)) continue;
+                int sx = XOf(hdc, from), ex = XOf(hdc, to);
+                FillColor(hdc, sx, top + item.dy - f.S(1), ex, top + item.dy + item.h + f.S(1), kSelBg);
+            }
         } else if (sel && !ll.items.empty() && li >= selS.line && li <= selE.line) {
             int sx = (li == selS.line) ? XOf(hdc, selS) : ll.items.front().x;
             int ex = (li == selE.line) ? XOf(hdc, selE)
@@ -1093,7 +1357,13 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
             if (item.flags & IF_LINK) col = kLink;
             else if (item.flags & (IF_MUTED | IF_PREFIX)) col = kMuted;
             SetTextColor(hdc, col);
-            TextOutW(hdc, tx, ty, item.text.c_str(), (int)item.text.size());
+            if (ll.kind == LineKind::Image && !(item.flags & IF_PREFIX)) {
+                // 外部画像の枠の文字は、枠からはみ出さない（長い URL など）
+                RECT clip = { ll.x0, top, ll.x1 - f.S(8), top + ll.h };
+                ExtTextOutW(hdc, tx, ty, ETO_CLIPPED, &clip, item.text.c_str(), (UINT)item.text.size(), nullptr);
+            } else {
+                TextOutW(hdc, tx, ty, item.text.c_str(), (int)item.text.size());
+            }
 
             if (item.flags & IF_LINK) {
                 // 同じリンクの次の語まで下線をつなげる
@@ -1229,6 +1499,14 @@ bool Document::HitTest(HDC hdc, int x, int docY, TextPos* out) const {
         if (sub < 0) { *out = { li, lo, 0 }; return true; }
         from = lo;
         to = hi;
+    } else if (lines[li].kind == LineKind::Image) {
+        // 外部画像の枠：y から文字の段を決める（上の段より上なら最初の段、下なら最後の段）
+        int rel = docY - lines[li].y, pick = -1;
+        for (int ii = 0; ii < (int)items.size(); ++ii) {
+            if (items[ii].cell < 0) continue;   // 行頭記号
+            if (pick < 0 || items[ii].dy <= rel) pick = ii;
+        }
+        if (pick >= 0) { from = pick; to = pick + 1; }
     }
 
     for (int ii = from; ii < to; ++ii) {
@@ -1261,6 +1539,12 @@ int Document::LinkAt(int x, int docY) const {
     int li = LineAtY(docY);
     if (li >= (int)lines.size() || docY < lines[li].y) return -1;
     const LayoutLine& ll = lines[li];
+    if (ll.kind == LineKind::Image) {   // 画像・外部画像の枠は、範囲のどこを押してもリンク
+        if (ll.link >= 0 && x >= ll.x0 && x < ll.x1 &&
+            docY >= ll.y + ll.padY && docY < ll.y + ll.h - ll.padY)
+            return ll.link;
+        return -1;
+    }
     for (const LayoutItem& it : ll.items) {
         if (it.link < 0 || x < it.x || x >= it.x + it.w) continue;
         if (ll.kind == LineKind::TableRow) {   // 表はセル内の行（高さ）も合っているか見る
@@ -1509,7 +1793,7 @@ void Document::PaintRange(HDC hdc, const Fonts& f, int li, int top, const TextPo
         if (ll.kind == LineKind::TableRow) {
             by = top + ll.padY + SubLine(ll, item) * ll.subH + f.S(2);
             bh = ll.subH - f.S(4);
-        } else if (ll.kind == LineKind::Text) {
+        } else if (ll.kind == LineKind::Text || ll.kind == LineKind::Image) {
             // 文字の高さ＋上下少しだけ（行間までは含めない）
             by = top + item.dy - f.S(2);
             bh = item.h + f.S(4);

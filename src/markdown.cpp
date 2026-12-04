@@ -582,6 +582,9 @@ std::vector<InlineRun> ParseInline(const std::wstring& s) {
                         r.text = L"[画像: " + (label.empty() ? url : label) + L"]";
                         r.link = true;
                         r.url = url;
+                        r.image = true;
+                        r.src = url;
+                        r.alt = label;
                         runs.push_back(std::move(r));
                     } else {
                         AppendStyled(runs, ParseInline(label), 0, &url);

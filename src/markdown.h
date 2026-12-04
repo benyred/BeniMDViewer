@@ -15,6 +15,10 @@ struct InlineRun {
     bool strike = false;
     bool link = false;
     std::wstring url;
+    // 画像 ![alt](src)。text は表などで文字として出すときの "[画像: alt]"。
+    // url は、リンクで囲まれていればそのリンク先、そうでなければ src と同じ
+    bool image = false;
+    std::wstring src, alt;
 };
 
 struct Block {

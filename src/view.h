@@ -33,7 +33,10 @@ struct Fonts {
     }
 };
 
-enum class LineKind { Text, Code, CodePad, HRule, ThinRule, TableRow };
+std::wstring FullPath(const std::wstring& p);
+std::wstring PercentDecode(const std::wstring& s);   // %E3%81%82 のような URL エンコードを戻す
+
+enum class LineKind { Text, Code, CodePad, HRule, ThinRule, TableRow, Image };
 
 enum ItemFlags : unsigned {
     IF_CODE = 1, IF_LINK = 2, IF_STRIKE = 4, IF_MUTED = 8, IF_PREFIX = 16,
@@ -67,8 +70,22 @@ struct LayoutLine {
     // 表の行（LineKind::TableRow）：1行を1つの LayoutLine にまとめ、セル内の折り返しは item.dy で表す
     std::vector<int> colX;   // 列の境目（列数 + 1 個）
     bool header = false;     // 見出し行
-    int subH = 0;            // セル内の1行の高さ
+    int subH = 0;            // セル内の1行の高さ（外部画像の枠の行では、行の上端からアイコンの上端まで）
     int padY = 0;            // セルの上の余白
+    // 画像の行（LineKind::Image）：x0〜x1 と y〜y+h が画像（または外部画像の枠）の範囲
+    int image = -1;          // Document::images の添字
+    int link = -1;           // クリックで開く Document::links の添字（なければ -1）
+};
+
+// 文書に出てくる画像1つ分
+struct DocImage {
+    enum State { Shown, External, Missing };
+    std::wstring src;        // md に書かれたままのパス・URL
+    std::wstring file;       // パソコン内のファイルなら絶対パス（ネットの画像は空）
+    State state = External;  // 表示する／外部画像の枠（ネット・読めない形式）／見つからない
+    int w = 0, h = 0;        // 画像のピクセル数
+    std::vector<unsigned int> px;   // 白い背景に重ねた BGRA
+    FILETIME mtime{};        // 読み込んだときの更新日時（書き換えたら読み直す）
 };
 
 // コードブロック1つ分の情報（座標は文書の上端基準）
@@ -105,7 +122,8 @@ public:
     std::vector<std::wstring> links;
     std::vector<LayoutLine> lines;
     std::vector<CodeBox> codeBoxes;
-    int hoverBox = -1;      // マウスが乗っているコードブロック（コピーボタンを出す）
+    std::vector<DocImage> images;   // 文書に出てくる画像（同じ src は1つにまとめる）
+    int hoverBox = -1;     // マウスが乗っているコードブロック（コピーボタンを出す）
     int copiedBox = -1;     // 「コピーしました」を表示中のコードブロック
     int contentHeight = 0;
     int scrollY = 0;
@@ -161,6 +179,8 @@ private:
     int layoutWidth_ = -1;
     int layoutGen_ = -1;
     void Build(HDC hdc, const Fonts& f, int width);
+    void LoadImages();                                  // blocks に出てくる画像を読む
+    int ImageIndex(const std::wstring& src) const;      // images の添字（なければ -1）
     void RunFind();   // findQuery で findMatches を作り直す（findCur は範囲内に収める）
     void PaintRange(HDC hdc, const Fonts& f, int li, int top, const TextPos& s, const TextPos& e,
                     bool fill) const;

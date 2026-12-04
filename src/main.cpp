@@ -3,6 +3,8 @@
 #include <windowsx.h>
 #include <shellapi.h>
 #include <commdlg.h>
+#include <objbase.h>
+#include <shlwapi.h>
 #include <algorithm>
 #include <cwchar>
 #include <memory>
@@ -144,40 +146,12 @@ void Fill(HDC hdc, const RECT& r, COLORREF c) {
     FillRect(hdc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
 }
 
-std::wstring FullPath(const std::wstring& p) {
-    wchar_t buf[4096];
-    DWORD n = GetFullPathNameW(p.c_str(), ARRAYSIZE(buf), buf, nullptr);
-    return (n > 0 && n < ARRAYSIZE(buf)) ? std::wstring(buf) : p;
-}
-
 bool SamePath(const std::wstring& a, const std::wstring& b) {
     return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
 
 bool StartsWithI(const std::wstring& s, const wchar_t* pre) {
     return _wcsnicmp(s.c_str(), pre, wcslen(pre)) == 0;
-}
-
-// %E3%81%82 のような URL エンコードを戻す
-std::wstring PercentDecode(const std::wstring& s) {
-    if (s.find(L'%') == std::wstring::npos) return s;
-    int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0, nullptr, nullptr);
-    std::string u(n, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), &u[0], n, nullptr, nullptr);
-    std::string d;
-    for (size_t i = 0; i < u.size(); ++i) {
-        if (u[i] == '%' && i + 2 < u.size() && isxdigit((unsigned char)u[i + 1]) &&
-            isxdigit((unsigned char)u[i + 2])) {
-            d += (char)strtol(u.substr(i + 1, 2).c_str(), nullptr, 16);
-            i += 2;
-        } else {
-            d += u[i];
-        }
-    }
-    int wn = MultiByteToWideChar(CP_UTF8, 0, d.c_str(), (int)d.size(), nullptr, 0);
-    std::wstring w(wn, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, d.c_str(), (int)d.size(), &w[0], wn);
-    return w;
 }
 
 // ----------------------------------------------------------------------
@@ -1301,6 +1275,20 @@ void OpenLink(MainWindow* w, std::wstring url) {
         OpenFileIn(w, target);
         return;
     }
+    // 画像は既定のブラウザで開く（SVG など mdview で表示できない画像も、ブラウザなら見られる）
+    static const wchar_t* kImageExts[] = { L".png", L".jpg", L".jpeg", L".gif", L".bmp", L".webp",
+                                           L".svg", L".ico", L".tif", L".tiff", L".avif", L".heic" };
+    for (const wchar_t* e : kImageExts) {
+        if (_wcsicmp(ext.c_str(), e) != 0) continue;
+        wchar_t exe[MAX_PATH];
+        DWORD n = ARRAYSIZE(exe);
+        if (SUCCEEDED(AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, L"https", L"open", exe, &n))) {
+            std::wstring arg = L"\"" + target + L"\"";
+            ShellExecuteW(w->hwnd, L"open", exe, arg.c_str(), nullptr, SW_SHOWNORMAL);
+            return;
+        }
+        break;
+    }
     // 実行ファイルなどを勝手に起動しないよう、場所を表示するだけにする
     std::wstring args = L"/select,\"" + target + L"\"";
     ShellExecuteW(w->hwnd, nullptr, L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
@@ -2249,6 +2237,7 @@ bool ForwardToExistingInstance() {
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     g_inst = hInst;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);   // 画像の読み込み（WIC）に使う
 
     // すでに mdview が動いていれば、そちらに開いてもらって終わる。
     // ミューテックスのハンドルはプロセスが終わるまで持ち続ける（閉じると次の起動が単独扱いになる）。
