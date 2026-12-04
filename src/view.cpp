@@ -28,6 +28,10 @@ static const COLORREF kBtnBg     = RGB(255, 255, 255);
 static const COLORREF kBtnBorder = RGB(208, 215, 222);
 static const COLORREF kFindBorder = RGB(31, 35, 40);           // 検索で見つかった所の枠（黒）
 static const COLORREF kFindCur    = RGB(0xFF, 0xD7, 0xE7);   // 今の一致の塗り（選択と同じピンク）
+static const COLORREF kTableHead     = RGB(0xE5, 0x0B, 0x60);   // 表の見出し行（コーポレートカラーで白抜き。ユーザー指定）
+static const COLORREF kTableHeadText = RGB(255, 255, 255);      // 表の見出しの文字
+static const COLORREF kTableHeadSel  = RGB(0x9E, 0x07, 0x42);   // 表の見出しを選択したとき（白い文字が読める濃さ）
+static const COLORREF kTableEven     = RGB(246, 248, 250);      // 表の偶数行（薄いグレー。ユーザー指定）
 static const COLORREF kTaskBorder = RGB(0xCC, 0xCC, 0xCC);
 static const COLORREF kTaskFill   = RGB(0xFF, 0xFF, 0xFF);
 
@@ -607,6 +611,7 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
             ll.x1 = colX[n];
             ll.colX = colX;
             ll.header = (r == 0);
+            ll.tableRow = (int)r;
             ll.subH = subH;
             ll.padY = padY;
             ll.gapBefore = (r == 0 && gapBefore);
@@ -1223,10 +1228,13 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
             FillColor(hdc, ll.x0, top + f.S(4), ll.x1, top + f.S(4) + thin, kRule);
             break;
         case LineKind::TableRow: {
-            // 見出し行は背景を塗り、上の罫線も引く。各行は下と縦の罫線を引く
+            // 見出し行と偶数行（2, 4, … 行目）は背景を塗る。見出しは上の罫線も引く。
+            // 各行は下と縦の罫線を引く
             if (ll.header) {
-                FillColor(hdc, ll.x0, top, ll.x1, top + ll.h, kCodeBg);
+                FillColor(hdc, ll.x0, top, ll.x1, top + ll.h, kTableHead);
                 FillColor(hdc, ll.x0, top, ll.x1, top + thin, kRule);
+            } else if (ll.tableRow % 2 == 0) {
+                FillColor(hdc, ll.x0, top, ll.x1, top + ll.h, kTableEven);
             }
             FillColor(hdc, ll.x0, top + ll.h - thin, ll.x1, top + ll.h, kRule);
             for (size_t k = 0; k < ll.colX.size(); ++k) {
@@ -1272,8 +1280,10 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
             FillColor(hdc, ll.quoteX, top, ll.quoteX + f.S(4), top + ll.h, kQuoteBar);
 
         // インラインコードの背景（選択の反転より先に塗る）
+        // 表の見出しは白抜きなので、コードも灰色の地を付けず白い文字にする（選択したときも読めるように）
+        const bool headRow = ll.kind == LineKind::TableRow && ll.header;
         for (const LayoutItem& item : ll.items) {
-            if (item.flags & IF_CODE) {
+            if ((item.flags & IF_CODE) && !headRow) {
                 int ty = top + item.dy;
                 FillColor(hdc, item.x, ty - f.S(1), item.x + item.w, ty + item.h + f.S(1), kCodeSpan);
             }
@@ -1306,7 +1316,7 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
                     TextPos{ li, ii + 1, 0 } < selE)
                     ex = ll.items[ii + 1].x;
                 int by = top + ll.padY + SubLine(ll, item) * ll.subH;
-                FillColor(hdc, sx, by, ex, by + ll.subH, kSelBg);
+                FillColor(hdc, sx, by, ex, by + ll.subH, ll.header ? kTableHeadSel : kSelBg);
             }
         } else if (sel && ll.kind == LineKind::Image && li >= selS.line && li <= selE.line) {
             // 外部画像の枠は文字が段に分かれるので、段ごとに選ばれた部分だけを塗る
@@ -1356,6 +1366,9 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
             COLORREF col = kText;
             if (item.flags & IF_LINK) col = kLink;
             else if (item.flags & (IF_MUTED | IF_PREFIX)) col = kMuted;
+            // 表の見出しは白抜き（インラインコードも含む）
+            const bool headWhite = ll.kind == LineKind::TableRow && ll.header;
+            if (headWhite) col = kTableHeadText;
             SetTextColor(hdc, col);
             if (ll.kind == LineKind::Image && !(item.flags & IF_PREFIX)) {
                 // 外部画像の枠の文字は、枠からはみ出さない（長い URL など）
@@ -1371,7 +1384,8 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
                 if (ii + 1 < ll.items.size() && ll.items[ii + 1].link == item.link &&
                     SameRow(ll, ll.items[ii + 1], item))
                     ux = ll.items[ii + 1].x;
-                FillColor(hdc, item.x, ty + item.asc + thin, ux, ty + item.asc + 2 * thin, kLink);
+                FillColor(hdc, item.x, ty + item.asc + thin, ux, ty + item.asc + 2 * thin,
+                          headWhite ? kTableHeadText : kLink);
             }
             if (item.flags & IF_STRIKE) {
                 int sy = ty + item.asc * 6 / 10;
