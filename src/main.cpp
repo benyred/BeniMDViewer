@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include "markdown.h"
+#include "settings.h"
 #include "view.h"
 
 namespace {
@@ -119,7 +120,7 @@ std::vector<MainWindow*> g_windows;
 MainWindow* g_lastActive = nullptr;     // 最後にアクティブだったウィンドウ
 std::vector<std::wstring> g_pendingOpen; // 別プロセスから受け取って、まだ開いていないパス
 std::vector<std::wstring> g_closed;     // 閉じたタブ（Ctrl+Shift+T 用）
-int g_fontPx = kDefaultFontPx;
+Settings g_settings;   // settings.ini の内容（fontPx がふだんの文字の大きさ）
 
 MainWindow* CreateMainWindow();
 bool OpenFileIn(MainWindow* w, const std::wstring& path);
@@ -165,7 +166,21 @@ int ViewHeight(MainWindow* w) {
 }
 
 int LineStep(MainWindow* w) {
-    return MulDiv(w->fonts.S(g_fontPx), 18, 10);
+    return MulDiv(w->fonts.S(w->fonts.basePx), 18, 10);
+}
+
+// そのタブの文字の大きさ（拡大していなければ、ふだんの大きさ）
+int TabFontPx(const Document* d) {
+    int px = (d && d->zoomPx) ? d->zoomPx : g_settings.fontPx;
+    return std::min(std::max(px, kMinFontPx), kMaxFontPx);
+}
+
+// ウィンドウのフォントを、今のタブの大きさに合わせる（同じ大きさなら何もしない）
+void SyncFonts(MainWindow* w) {
+    int px = TabFontPx(w->Active());
+    if (w->fonts.basePx == px) return;
+    w->fonts.Create(w->fonts.dpi, px);
+    SendMessageW(w->findEdit, WM_SETFONT, (WPARAM)w->fonts.ui, TRUE);   // 古いフォントは消えたため
 }
 
 void UpdateScrollBar(MainWindow* w) {
@@ -787,6 +802,7 @@ void ActivateTab(MainWindow* w, int i) {
     if (!w->tabDragging) EnsureTabVisible(w, i);   // 選んだタブは見える位置へ
     InvalidateTabBar(w);
     UpdateTitle(w);
+    SyncFonts(w);   // タブごとの拡大に合わせる
     RefreshView(w);
     ApplyFindToActive(w);
 }
@@ -810,6 +826,7 @@ void CloseTab(MainWindow* w, int i) {
     EnsureTabVisible(w, w->active);
     InvalidateTabBar(w);
     UpdateTitle(w);
+    SyncFonts(w);   // 隣のタブの拡大に合わせる
     RefreshView(w);
 }
 
@@ -945,6 +962,7 @@ std::unique_ptr<Document> TakeTab(MainWindow* w, int i) {
     LayoutTabs(w);
     InvalidateTabBar(w);
     UpdateTitle(w);
+    SyncFonts(w);
     RefreshView(w);
     return doc;
 }
@@ -1298,15 +1316,16 @@ void OpenLink(MainWindow* w, std::wstring url) {
 // 拡大縮小・コピー
 // ----------------------------------------------------------------------
 
-void ApplyZoom(int px) {
+// 拡大（Ctrl+ホイール・Ctrl++ / Ctrl+-）は、そのタブだけに効く。保存はしない
+// （ふだんの大きさは設定画面で決めて保存する）。Ctrl+0 でふだんの大きさに戻る
+void ApplyZoom(MainWindow* w, int px) {
+    Document* d = w->Active();
+    if (!d) return;
     px = std::min(std::max(px, kMinFontPx), kMaxFontPx);
-    if (px == g_fontPx) return;
-    g_fontPx = px;
-    for (MainWindow* w : g_windows) {
-        w->fonts.Create(w->fonts.dpi, g_fontPx);
-        SendMessageW(w->findEdit, WM_SETFONT, (WPARAM)w->fonts.ui, TRUE);   // 古いフォントは消えたため
-        RefreshView(w);
-    }
+    if (px == TabFontPx(d)) return;
+    d->zoomPx = (px == g_settings.fontPx) ? 0 : px;
+    SyncFonts(w);
+    RefreshView(w);
 }
 
 void SetClipboardText(HWND owner, const std::wstring& t) {
@@ -1437,9 +1456,9 @@ void OnCommand(MainWindow* w, UINT id) {
     case IDM_SELECT_ALL:
         if (Document* d = w->Active()) { d->SelectAll(); InvalidateRect(w->view, nullptr, FALSE); }
         break;
-    case IDM_ZOOM_IN:      ApplyZoom(g_fontPx + 1); break;
-    case IDM_ZOOM_OUT:     ApplyZoom(g_fontPx - 1); break;
-    case IDM_ZOOM_RESET:   ApplyZoom(kDefaultFontPx); break;
+    case IDM_ZOOM_IN:      ApplyZoom(w, TabFontPx(w->Active()) + 1); break;
+    case IDM_ZOOM_OUT:     ApplyZoom(w, TabFontPx(w->Active()) - 1); break;
+    case IDM_ZOOM_RESET:   ApplyZoom(w, g_settings.fontPx); break;   // 設定画面で決めた大きさに戻す
     case IDM_NEXT_TAB:     if (n > 1) ActivateTab(w, (w->active + 1) % n); break;
     case IDM_PREV_TAB:     if (n > 1) ActivateTab(w, (w->active + n - 1) % n); break;
     case IDM_ABOUT:
@@ -1596,8 +1615,14 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {
             w->zoomRemainder += delta;
-            while (w->zoomRemainder >= WHEEL_DELTA) { ApplyZoom(g_fontPx + 1); w->zoomRemainder -= WHEEL_DELTA; }
-            while (w->zoomRemainder <= -WHEEL_DELTA) { ApplyZoom(g_fontPx - 1); w->zoomRemainder += WHEEL_DELTA; }
+            while (w->zoomRemainder >= WHEEL_DELTA) {
+                ApplyZoom(w, TabFontPx(w->Active()) + 1);
+                w->zoomRemainder -= WHEEL_DELTA;
+            }
+            while (w->zoomRemainder <= -WHEEL_DELTA) {
+                ApplyZoom(w, TabFontPx(w->Active()) - 1);
+                w->zoomRemainder += WHEEL_DELTA;
+            }
             return 0;
         }
         if (!d) return 0;
@@ -1872,7 +1897,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     switch (msg) {
     case WM_CREATE:
-        w->fonts.Create((int)GetDpiForWindow(hwnd), g_fontPx);
+        w->fonts.Create((int)GetDpiForWindow(hwnd), g_settings.fontPx);   // タブを開いたら SyncFonts で合わせる
         w->view = CreateWindowExW(WS_EX_ACCEPTFILES, kViewClass, L"",
                                   WS_CHILD | WS_VISIBLE | WS_VSCROLL,
                                   0, 0, 0, 0, hwnd, nullptr, g_inst, nullptr);
@@ -2158,7 +2183,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_DPICHANGED: {
-        w->fonts.Create(HIWORD(wp), g_fontPx);
+        w->fonts.Create(HIWORD(wp), w->fonts.basePx);
         SendMessageW(w->findEdit, WM_SETFONT, (WPARAM)w->fonts.ui, FALSE);
         const RECT* r = (const RECT*)lp;
         SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
@@ -2246,6 +2271,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
         CloseHandle(instanceMutex);
         return 0;
     }
+
+    // settings.ini を読む（無ければ初期値のまま。ファイルは何か変えたときに作る）
+    LoadSettings(&g_settings);
+    g_settings.fontPx = std::min(std::max(g_settings.fontPx, kMinFontPx), kMaxFontPx);
 
     WNDCLASSEXW wc = { sizeof(wc) };
     wc.style = CS_DBLCLKS;
