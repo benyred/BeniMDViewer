@@ -1,4 +1,4 @@
-// mdview - タブで開ける軽量 Markdown ビューア（Win32 API + GDI、外部ライブラリなし）
+// BeniMD Viewer（旧名 mdview）- タブで開ける軽量 Markdown ビューア（Win32 API + GDI、外部ライブラリなし）
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
@@ -18,7 +18,7 @@ namespace {
 const wchar_t kMainClass[] = L"MdViewMainWindow";
 const wchar_t kViewClass[] = L"MdViewContentView";
 const wchar_t kFindClass[] = L"MdViewFindBar";   // 下に出す検索欄
-const wchar_t kAppName[]   = L"mdview";
+const wchar_t kAppName[]   = L"BeniMD Viewer";   // 画面に出す名前（ウィンドウクラス名などの内部の名前は MdView のまま）
 const int kDefaultFontPx = 16;
 const int kMinFontPx = 9;
 const int kMaxFontPx = 40;
@@ -1379,7 +1379,7 @@ HMENU BuildMenu() {
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)view, L"表示(&V)");
 
     HMENU help = CreatePopupMenu();
-    AppendMenuW(help, MF_STRING, IDM_ABOUT, L"mdview について(&A)");
+    AppendMenuW(help, MF_STRING, IDM_ABOUT, L"BeniMD Viewer について(&A)");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)help, L"ヘルプ(&H)");
     return bar;
 }
@@ -1444,7 +1444,7 @@ void OnCommand(MainWindow* w, UINT id) {
     case IDM_PREV_TAB:     if (n > 1) ActivateTab(w, (w->active + n - 1) % n); break;
     case IDM_ABOUT:
         MessageBoxW(w->hwnd,
-            L"mdview - タブで開ける軽量 Markdown ビューア\n\n"
+            L"BeniMD Viewer - タブで開ける軽量 Markdown ビューア\n\n"
             L"Ctrl+O : 開く　　　　　Ctrl+W : タブを閉じる\n"
             L"Ctrl+Tab : 次のタブ　　Ctrl+Shift+T : 閉じたタブを開き直す\n"
             L"Alt+1～9 : タブを選ぶ　F5 : 再読み込み\n"
@@ -1452,7 +1452,7 @@ void OnCommand(MainWindow* w, UINT id) {
             L"Ctrl+F : 検索　　　　　F3 / Shift+F3 : 次・前を検索\n"
             L"Ctrl+ホイール / Ctrl++ / Ctrl+- : 拡大・縮小\n\n"
             L"ファイルをウィンドウにドロップしても開けます。",
-            L"mdview について", MB_OK | MB_ICONINFORMATION);
+            L"BeniMD Viewer について", MB_OK | MB_ICONINFORMATION);
         break;
     default:
         if (id >= IDM_TAB_FIRST && id < IDM_TAB_FIRST + 9 && n > 0) {

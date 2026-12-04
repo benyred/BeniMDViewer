@@ -1,5 +1,5 @@
 @echo off
-rem Build mdview with MSVC. Output: build\mdview.exe
+rem Build BeniMD Viewer with MSVC. Output: build\BeniMDViewer.exe
 setlocal
 cd /d "%~dp0"
 
@@ -16,11 +16,11 @@ if not exist build mkdir build
 rc /nologo /fo build\mdview.res res\mdview.rc
 if errorlevel 1 exit /b 1
 cl /nologo /utf-8 /std:c++17 /O1 /MT /EHsc /W3 /DUNICODE /D_UNICODE /DNOMINMAX ^
-   src\*.cpp build\mdview.res /Fobuild\ /Fe:build\mdview.exe ^
+   src\*.cpp build\mdview.res /Fobuild\ /Fe:build\BeniMDViewer.exe ^
    /link /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF ^
    user32.lib gdi32.lib shell32.lib comdlg32.lib ole32.lib windowscodecs.lib shlwapi.lib
 if errorlevel 1 exit /b 1
-echo OK: build\mdview.exe
+echo OK: build\BeniMDViewer.exe
 exit /b 0
 
 :novs
