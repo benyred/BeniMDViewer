@@ -684,6 +684,19 @@ static bool ParseTableDelimiter(const std::wstring& line, std::vector<int>* alig
     return true;
 }
 
+// ```math のコードブロックは、$$ … $$ と同じく数式として扱う（GitHub と同じ）。
+// 記号を文字に置き換えて表示し、コピーボタンでは元の TeX を写す
+static void FinishMathFence(Block& code) {
+    std::wstring lang = code.lang.substr(0, code.lang.find_first_of(L" \t{"));
+    if (_wcsicmp(lang.c_str(), L"math") != 0) return;
+    code.copyText.clear();
+    for (std::wstring& line : code.codeLines) {
+        if (!code.copyText.empty()) code.copyText += L"\r\n";
+        code.copyText += line;
+        line = TexToText(Trim(line));
+    }
+}
+
 std::vector<Block> ParseMarkdown(const std::wstring& text) {
     std::vector<Block> blocks;
     std::vector<std::wstring> lines = SplitLines(text);
@@ -716,6 +729,7 @@ std::vector<Block> ParseMarkdown(const std::wstring& text) {
             while (k < content.size() && content[k] == fenceCh) k++;
             if (k >= fenceLen && Trim(content.substr(k)).empty()) {
                 inCode = false;
+                FinishMathFence(code);
                 blocks.push_back(std::move(code));
                 continue;
             }
@@ -901,7 +915,10 @@ std::vector<Block> ParseMarkdown(const std::wstring& text) {
         blocks.push_back(std::move(b));
     }
 
-    if (inCode) blocks.push_back(std::move(code)); // 閉じられていないフェンス
+    if (inCode) {   // 閉じられていないフェンス
+        FinishMathFence(code);
+        blocks.push_back(std::move(code));
+    }
     if (inMath && !math.codeLines.empty()) blocks.push_back(std::move(math));
 
     while (!blocks.empty() && blocks.back().type == BlockType::Blank) blocks.pop_back();
