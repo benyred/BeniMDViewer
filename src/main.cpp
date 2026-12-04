@@ -1463,14 +1463,10 @@ void OnCommand(MainWindow* w, UINT id) {
     case IDM_PREV_TAB:     if (n > 1) ActivateTab(w, (w->active + n - 1) % n); break;
     case IDM_ABOUT:
         MessageBoxW(w->hwnd,
-            L"BeniMD Viewer - タブで開ける軽量 Markdown ビューア\n\n"
-            L"Ctrl+O : 開く　　　　　Ctrl+W : タブを閉じる\n"
-            L"Ctrl+Tab : 次のタブ　　Ctrl+Shift+T : 閉じたタブを開き直す\n"
-            L"Alt+1～9 : タブを選ぶ　F5 : 再読み込み\n"
-            L"Ctrl+C : コピー　　　　Ctrl+A : すべて選択\n"
-            L"Ctrl+F : 検索　　　　　F3 / Shift+F3 : 次・前を検索\n"
-            L"Ctrl+ホイール / Ctrl++ / Ctrl+- : 拡大・縮小\n\n"
-            L"ファイルをウィンドウにドロップしても開けます。",
+            // 使い方（ショートカットキー）は各メニューに書いてあるので、ここは名前とバージョンだけ
+            L"BeniMD Viewer\n"
+            L"バージョン 0.1.0\n\n"
+            L"タブで開ける軽量 Markdown ビューア",
             L"BeniMD Viewer について", MB_OK | MB_ICONINFORMATION);
         break;
     default:
