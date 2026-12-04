@@ -94,16 +94,18 @@ HFONT Fonts::Latin(HFONT base) const {
     return h;
 }
 
-void Fonts::Create(int newDpi, int newBasePx) {
+void Fonts::Create(int newDpi, int newBasePx, const std::wstring& newFace) {
     Destroy();
     dpi = newDpi;
     basePx = newBasePx;
+    this->face = newFace;
     gen = ++g_fontGen;
 
-    // Windows が UI に使っている書体（日本語環境なら Yu Gothic UI など）を本文にも使う
+    // 書体の指定が無ければ、Windows が UI に使っている書体（日本語環境なら Yu Gothic UI など）を本文にも使う
     NONCLIENTMETRICSW ncm = { sizeof(ncm) };
     SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi);
-    const wchar_t* face = ncm.lfMessageFont.lfFaceName[0] ? ncm.lfMessageFont.lfFaceName : L"Segoe UI";
+    const wchar_t* face = !newFace.empty() ? newFace.c_str()
+                        : (ncm.lfMessageFont.lfFaceName[0] ? ncm.lfMessageFont.lfFaceName : L"Segoe UI");
     ui = CreateFontIndirectW(&ncm.lfMessageFont);
 
     int px = S(basePx);

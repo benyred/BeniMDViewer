@@ -21,6 +21,9 @@ void LoadSettings(Settings* s) {
     const std::wstring path = SettingsPath();
     int px = (int)GetPrivateProfileIntW(kSection, L"FontPx", s->fontPx, path.c_str());
     if (px >= 9 && px <= 40) s->fontPx = px;   // main.cpp の kMinFontPx〜kMaxFontPx
+    wchar_t face[LF_FACESIZE] = {};
+    GetPrivateProfileStringW(kSection, L"FontFace", L"", face, LF_FACESIZE, path.c_str());
+    s->fontFace = face;
 }
 
 bool SaveSettings(const Settings& s) {
@@ -39,5 +42,6 @@ bool SaveSettings(const Settings& s) {
     }
     wchar_t v[16];
     wsprintfW(v, L"%d", s.fontPx);
-    return WritePrivateProfileStringW(kSection, L"FontPx", v, path.c_str()) != FALSE;
+    return WritePrivateProfileStringW(kSection, L"FontPx", v, path.c_str()) &&
+           WritePrivateProfileStringW(kSection, L"FontFace", s.fontFace.c_str(), path.c_str());
 }

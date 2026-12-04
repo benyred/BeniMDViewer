@@ -3,7 +3,8 @@
 #include <string>
 
 struct Settings {
-    int fontPx = 16;   // ふだんの本文の文字の大きさ（設定画面で変える。Ctrl+ホイールの拡大は保存しない）
+    int fontPx = 16;        // ふだんの本文の文字の大きさ（設定の「フォント...」で変える。Ctrl+ホイールの拡大は保存しない）
+    std::wstring fontFace;  // 本文の書体。空なら Windows の UI と同じ書体（Yu Gothic UI など）
 };
 
 // settings.ini の場所（exe と同じフォルダ）

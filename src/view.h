@@ -22,7 +22,9 @@ struct Fonts {
     Fonts& operator=(const Fonts&) = delete;
     ~Fonts() { Destroy(); }
 
-    void Create(int dpi, int basePx);
+    std::wstring face;      // 本文の書体（空なら Windows の UI と同じ書体）
+    // face が空なら Windows の UI の書体を使う
+    void Create(int dpi, int basePx, const std::wstring& face = L"");
     void Destroy();
     // base と同じ大きさ・太さの英字用フォント（Segoe UI）。日本語の書体は \ を ¥ の形で描くので、
     // 本文の \ だけはこれで描く。作ったものは覚えておき、Destroy で消す

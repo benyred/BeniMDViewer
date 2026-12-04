@@ -39,6 +39,7 @@ enum : UINT {
     IDM_OPEN = 100, IDM_NEW_WINDOW, IDM_RELOAD, IDM_REOPEN_TAB, IDM_CLOSE_TAB, IDM_CLOSE_WINDOW,
     IDM_EXIT, IDM_COPY, IDM_SELECT_ALL, IDM_ZOOM_IN, IDM_ZOOM_OUT, IDM_ZOOM_RESET,
     IDM_NEXT_TAB, IDM_PREV_TAB, IDM_ABOUT, IDM_FIND, IDM_FIND_NEXT, IDM_FIND_PREV,
+    IDM_SET_THEME, IDM_SET_FONT, IDM_SET_COLOR, IDM_SET_LANGUAGE, IDM_SET_RESET,
     IDM_TAB_FIRST = 200,   // Alt+1 ～ Alt+9
 };
 
@@ -175,11 +176,11 @@ int TabFontPx(const Document* d) {
     return std::min(std::max(px, kMinFontPx), kMaxFontPx);
 }
 
-// ウィンドウのフォントを、今のタブの大きさに合わせる（同じ大きさなら何もしない）
+// ウィンドウのフォントを、今のタブの大きさと設定の書体に合わせる（同じなら何もしない）
 void SyncFonts(MainWindow* w) {
     int px = TabFontPx(w->Active());
-    if (w->fonts.basePx == px) return;
-    w->fonts.Create(w->fonts.dpi, px);
+    if (w->fonts.basePx == px && w->fonts.face == g_settings.fontFace) return;
+    w->fonts.Create(w->fonts.dpi, px, g_settings.fontFace);
     SendMessageW(w->findEdit, WM_SETFONT, (WPARAM)w->fonts.ui, TRUE);   // 古いフォントは消えたため
 }
 
@@ -1328,6 +1329,79 @@ void ApplyZoom(MainWindow* w, int px) {
     RefreshView(w);
 }
 
+// ----------------------------------------------------------------------
+// 設定（「設定」メニュー）
+// ----------------------------------------------------------------------
+
+// 設定を変えたあと、すべてのウィンドウに反映する
+void ApplySettingsToAll() {
+    for (MainWindow* w : g_windows) {
+        SyncFonts(w);
+        RefreshView(w);
+    }
+}
+
+// settings.ini に保存する。書き込めない場所なら、そのことと移し方を知らせる
+// （管理者で実行を勧めないのは、ドラッグ＆ドロップなどが効かなくなるため）
+void SaveSettingsOrWarn(HWND owner) {
+    if (SaveSettings(g_settings)) return;
+    std::wstring dir = SettingsPath();
+    size_t slash = dir.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) dir.erase(slash);
+    std::wstring msg = std::wstring(L"設定を保存できませんでした。\n") + kAppName +
+        L" のフォルダに書き込む権限がありません。\n" + dir + L"\n\n"
+        L"設定を保存するには、" + kAppName + L" を書き込めるフォルダ（ドキュメントの中など）へ移してください。\n"
+        L"今回の変更は、閉じるまでは使えます。";
+    MessageBoxW(owner, msg.c_str(), kAppName, MB_OK | MB_ICONWARNING);
+}
+
+// 「フォント...」：Windows 標準のフォントの画面で、本文の書体と大きさを選ぶ
+void ChooseBodyFont(MainWindow* w) {
+    HDC screen = GetDC(nullptr);
+    const int sysDpi = GetDeviceCaps(screen, LOGPIXELSY);
+    ReleaseDC(nullptr, screen);
+
+    LOGFONTW lf = {};
+    if (!g_settings.fontFace.empty()) {
+        lstrcpynW(lf.lfFaceName, g_settings.fontFace.c_str(), LF_FACESIZE);
+    } else {
+        NONCLIENTMETRICSW ncm = { sizeof(ncm) };
+        SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
+        lstrcpynW(lf.lfFaceName, ncm.lfMessageFont.lfFaceName, LF_FACESIZE);
+    }
+    lf.lfHeight = -MulDiv(g_settings.fontPx, sysDpi, 96);   // 大きさは 96 DPI での px で持っている
+    lf.lfWeight = FW_NORMAL;
+    lf.lfCharSet = DEFAULT_CHARSET;
+
+    CHOOSEFONTW cf = { sizeof(cf) };
+    cf.hwndOwner = w->hwnd;
+    cf.lpLogFont = &lf;
+    // 使うのは書体と大きさだけ（スタイルの欄で太字などを選んでも本文には使わない。
+    // CF_NOSTYLESEL にするとサンプルが表示されなくなるので付けない）。大きさは 9〜40px（7〜30pt）
+    cf.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_NOVERTFONTS |
+               CF_NOSCRIPTSEL | CF_LIMITSIZE;
+    cf.nSizeMin = 7;
+    cf.nSizeMax = 30;
+    if (!ChooseFontW(&cf)) return;   // キャンセル
+
+    // ポイント（10 倍の値）を 96 DPI での px にする（12pt = 16px）
+    int px = (cf.iPointSize * 96 + 360) / 720;
+    g_settings.fontPx = std::min(std::max(px, kMinFontPx), kMaxFontPx);
+    g_settings.fontFace = lf.lfFaceName;
+    ApplySettingsToAll();
+    SaveSettingsOrWarn(w->hwnd);
+}
+
+// 「デフォルトに戻す」：設定をすべて最初の状態にする（タブごとの拡大はそのまま）
+void ResetSettings(MainWindow* w) {
+    int r = MessageBoxW(w->hwnd, L"設定をすべてデフォルトに戻しますか？", kAppName,
+                        MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2);
+    if (r != IDOK) return;
+    g_settings = Settings();
+    ApplySettingsToAll();
+    SaveSettingsOrWarn(w->hwnd);
+}
+
 void SetClipboardText(HWND owner, const std::wstring& t) {
     if (!OpenClipboard(owner)) return;
     EmptyClipboard();
@@ -1397,6 +1471,17 @@ HMENU BuildMenu() {
     AppendMenuW(view, MF_STRING, IDM_PREV_TAB, L"前のタブ\tCtrl+Shift+Tab");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)view, L"表示(&V)");
 
+    // 設定（自前の設定画面は作らず、Windows 標準の画面とメニューで選ぶ）。
+    // テーマ・基準の色・言語はまだ作っていないので押せない状態
+    HMENU set = CreatePopupMenu();
+    AppendMenuW(set, MF_STRING | MF_GRAYED, IDM_SET_THEME, L"テーマ(&T)");
+    AppendMenuW(set, MF_STRING, IDM_SET_FONT, L"フォント(&F)...");
+    AppendMenuW(set, MF_STRING | MF_GRAYED, IDM_SET_COLOR, L"基準の色(&C)...");
+    AppendMenuW(set, MF_STRING | MF_GRAYED, IDM_SET_LANGUAGE, L"言語(&L)");
+    AppendMenuW(set, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(set, MF_STRING, IDM_SET_RESET, L"デフォルトに戻す(&D)");
+    AppendMenuW(bar, MF_POPUP, (UINT_PTR)set, L"設定(&S)");
+
     HMENU help = CreatePopupMenu();
     AppendMenuW(help, MF_STRING, IDM_ABOUT, L"BeniMD Viewer について(&A)");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)help, L"ヘルプ(&H)");
@@ -1461,6 +1546,8 @@ void OnCommand(MainWindow* w, UINT id) {
     case IDM_ZOOM_RESET:   ApplyZoom(w, g_settings.fontPx); break;   // 設定画面で決めた大きさに戻す
     case IDM_NEXT_TAB:     if (n > 1) ActivateTab(w, (w->active + 1) % n); break;
     case IDM_PREV_TAB:     if (n > 1) ActivateTab(w, (w->active + n - 1) % n); break;
+    case IDM_SET_FONT:     ChooseBodyFont(w); break;
+    case IDM_SET_RESET:    ResetSettings(w); break;
     case IDM_ABOUT:
         MessageBoxW(w->hwnd,
             // 使い方（ショートカットキー）は各メニューに書いてあるので、ここは名前とバージョンだけ
@@ -1893,7 +1980,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     switch (msg) {
     case WM_CREATE:
-        w->fonts.Create((int)GetDpiForWindow(hwnd), g_settings.fontPx);   // タブを開いたら SyncFonts で合わせる
+        w->fonts.Create((int)GetDpiForWindow(hwnd), g_settings.fontPx, g_settings.fontFace);   // タブを開いたら SyncFonts で合わせる
         w->view = CreateWindowExW(WS_EX_ACCEPTFILES, kViewClass, L"",
                                   WS_CHILD | WS_VISIBLE | WS_VSCROLL,
                                   0, 0, 0, 0, hwnd, nullptr, g_inst, nullptr);
@@ -2179,7 +2266,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_DPICHANGED: {
-        w->fonts.Create(HIWORD(wp), w->fonts.basePx);
+        w->fonts.Create(HIWORD(wp), w->fonts.basePx, w->fonts.face);
         SendMessageW(w->findEdit, WM_SETFONT, (WPARAM)w->fonts.ui, FALSE);
         const RECT* r = (const RECT*)lp;
         SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
