@@ -71,6 +71,10 @@ struct LayoutLine {
     std::vector<int> colX;   // 列の境目（列数 + 1 個）
     bool header = false;     // 見出し行
     int tableRow = 0;        // 表の何行目か（0 が見出し、1 からが本文の行）
+    std::vector<int> cellDy; // 列ごとに、文字を下げた量（見出しの上下中央そろえ。item.dy に含まれている）
+    int CellDy(int cell) const {
+        return (cell >= 0 && cell < (int)cellDy.size()) ? cellDy[cell] : 0;
+    }
     int subH = 0;            // セル内の1行の高さ（外部画像の枠の行では、行の上端からアイコンの上端まで）
     int padY = 0;            // セルの上の余白
     // 画像の行（LineKind::Image）：x0〜x1 と y〜y+h が画像（または外部画像の枠）の範囲

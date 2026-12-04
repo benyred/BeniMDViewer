@@ -616,6 +616,7 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
             ll.padY = padY;
             ll.gapBefore = (r == 0 && gapBefore);
             int rowLines = 1;
+            std::vector<int> cellLines(n, 1);   // 各セルの行数（見出しの上下中央そろえに使う）
 
             for (int c = 0; c < n; ++c) {
                 const int width = colW[c];
@@ -668,6 +669,7 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                     }
                 }
                 rowLines = std::max(rowLines, sub + 1);
+                cellLines[c] = sub + 1;
 
                 // 寄せ（行ごとに右端をそろえる／中央に置く）と、セル内の位置の確定
                 for (int s = 0; s <= sub; ++s) {
@@ -687,6 +689,13 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                 }
             }
             ll.h = 2 * padY + rowLines * subH;
+            // 見出し行は、行数の少ないセルを上下の中央に下げる（本文の行は上詰めのまま）
+            ll.cellDy.assign(n, 0);
+            if (r == 0) {
+                for (int c = 0; c < n; ++c) ll.cellDy[c] = (rowLines - cellLines[c]) * subH / 2;
+                for (LayoutItem& it : ll.items)
+                    if (it.cell >= 0 && it.cell < n) it.dy += ll.cellDy[it.cell];
+            }
             y += ll.h;
             lines.push_back(std::move(ll));
         }
@@ -1076,7 +1085,8 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
 
 // 表のセル内で何行目か（表以外は 0）
 static int SubLine(const LayoutLine& ll, const LayoutItem& it) {
-    return (ll.kind == LineKind::TableRow && ll.subH > 0) ? (it.dy - ll.padY) / ll.subH : 0;
+    return (ll.kind == LineKind::TableRow && ll.subH > 0)
+        ? (it.dy - ll.padY - ll.CellDy(it.cell)) / ll.subH : 0;
 }
 // 同じセルの同じ行に並んでいるか
 static bool SameRow(const LayoutLine& ll, const LayoutItem& a, const LayoutItem& b) {
@@ -1315,7 +1325,7 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
                     SameRow(ll, ll.items[ii + 1], item) &&
                     TextPos{ li, ii + 1, 0 } < selE)
                     ex = ll.items[ii + 1].x;
-                int by = top + ll.padY + SubLine(ll, item) * ll.subH;
+                int by = top + ll.padY + ll.CellDy(item.cell) + SubLine(ll, item) * ll.subH;
                 FillColor(hdc, sx, by, ex, by + ll.subH, ll.header ? kTableHeadSel : kSelBg);
             }
         } else if (sel && ll.kind == LineKind::Image && li >= selS.line && li <= selE.line) {
@@ -1491,7 +1501,8 @@ bool Document::HitTest(HDC hdc, int x, int docY, TextPos* out) const {
         const LayoutLine& ll = lines[li];
         int c = 0;
         while (c + 2 < (int)ll.colX.size() && x >= ll.colX[c + 1]) c++;
-        int sub = ll.subH > 0 ? (docY - ll.y - ll.padY) / ll.subH : 0;
+        int rel = docY - ll.y - ll.padY - ll.CellDy(c);
+        int sub = ll.subH > 0 ? (rel < 0 ? 0 : rel / ll.subH) : 0;   // 中央に下げた文字より上なら1行目
         int lo = -1, hi = -1, lastSub = -1, lastLo = -1, lastHi = -1;
         for (int ii = 0; ii < (int)items.size(); ++ii) {
             if (items[ii].cell != c) continue;
@@ -1562,7 +1573,7 @@ int Document::LinkAt(int x, int docY) const {
     for (const LayoutItem& it : ll.items) {
         if (it.link < 0 || x < it.x || x >= it.x + it.w) continue;
         if (ll.kind == LineKind::TableRow) {   // 表はセル内の行（高さ）も合っているか見る
-            int top = ll.y + ll.padY + SubLine(ll, it) * ll.subH;
+            int top = ll.y + ll.padY + ll.CellDy(it.cell) + SubLine(ll, it) * ll.subH;
             if (docY < top || docY >= top + ll.subH) continue;
         }
         return it.link;
@@ -1805,7 +1816,7 @@ void Document::PaintRange(HDC hdc, const Fonts& f, int li, int top, const TextPo
             ex = XOf(hdc, { li, ii + 1, 0 });
         int by = top, bh = ll.h;
         if (ll.kind == LineKind::TableRow) {
-            by = top + ll.padY + SubLine(ll, item) * ll.subH + f.S(2);
+            by = top + ll.padY + ll.CellDy(item.cell) + SubLine(ll, item) * ll.subH + f.S(2);
             bh = ll.subH - f.S(4);
         } else if (ll.kind == LineKind::Text || ll.kind == LineKind::Image) {
             // 文字の高さ＋上下少しだけ（行間までは含めない）
