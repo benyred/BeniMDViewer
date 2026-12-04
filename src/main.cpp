@@ -87,6 +87,7 @@ struct MainWindow {
 
     // 本文の選択操作
     bool selecting = false;
+    int selBox = -1;   // 選択をこのコードブロックの中で始めた（左右の外へ出たら横に自動スクロール）
     int pressLink = -1;
     POINT pressPt{};
     int zoomRemainder = 0;
@@ -1477,11 +1478,28 @@ void OnCommand(MainWindow* w, UINT id) {
 // 本文ビューのウィンドウプロシージャ
 // ----------------------------------------------------------------------
 
+// 選択中のコードブロックの左右の外へどれだけ出ているか（その向きにもう動けなければ 0）
+int CodeAutoScrollDx(MainWindow* w, int x) {
+    Document* d = w->Active();
+    if (!d || !w->selecting || w->selBox < 0 || w->selBox >= (int)d->codeBoxes.size()) return 0;
+    const CodeBox& cb = d->codeBoxes[w->selBox];
+    if (x < cb.x0 && cb.scrollX > 0) return x - cb.x0;
+    if (x >= cb.x1 && cb.scrollX < cb.MaxScroll()) return x - cb.x1 + 1;
+    return 0;
+}
+
 void UpdateCaretFromPoint(MainWindow* w, int x, int y) {
     Document* d = w->Active();
     if (!d) return;
     HDC hdc = GetDC(w->view);
     TextPos p;
+    // コードブロックの中で選び始めたときは、そのブロックの高さにいる間、
+    // 選択の端をブロックの見えている端までにする（外は横の自動スクロールで見せていく）
+    if (w->selBox >= 0 && w->selBox < (int)d->codeBoxes.size()) {
+        const CodeBox& cb = d->codeBoxes[w->selBox];
+        int docY = y + d->scrollY;
+        if (docY >= cb.y0 && docY < cb.y1) x = std::min(std::max(x, cb.x0), cb.x1 - 1);
+    }
     if (d->HitTest(hdc, x, y + d->scrollY, &p)) {
         d->selCaret = p;
         d->hasSel = true;
@@ -1670,6 +1688,7 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
         }
         w->selecting = true;
+        w->selBox = (bi >= 0 && d->codeBoxes[bi].Scrollable()) ? bi : -1;
         SetCapture(hwnd);
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
@@ -1723,8 +1742,10 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             abs(y - w->pressPt.y) > GetSystemMetrics(SM_CYDRAG))
             w->pressLink = -1;   // ドラッグしたらリンクは開かない
         UpdateCaretFromPoint(w, x, y);
-        if (y < 0 || y > ViewHeight(w)) SetTimer(hwnd, kAutoScrollTimer, 30, nullptr);
-        else KillTimer(hwnd, kAutoScrollTimer);
+        if (y < 0 || y > ViewHeight(w) || CodeAutoScrollDx(w, x) != 0)
+            SetTimer(hwnd, kAutoScrollTimer, 30, nullptr);
+        else
+            KillTimer(hwnd, kAutoScrollTimer);
         return 0;
     }
 
@@ -1742,11 +1763,17 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ScreenToClient(hwnd, &pt);
         int h = ViewHeight(w);
         int dy = pt.y < 0 ? pt.y : (pt.y > h ? pt.y - h : 0);
-        if (!w->selecting || dy == 0 || !d) {
+        int dx = CodeAutoScrollDx(w, pt.x);
+        if (!w->selecting || (dy == 0 && dx == 0) || !d) {
             KillTimer(hwnd, kAutoScrollTimer);
             return 0;
         }
-        ScrollTo(w, d->scrollY + (dy > 0 ? std::max(1, dy / 2) : std::min(-1, dy / 2)));
+        // 外へ出た距離が大きいほど速く動かす
+        if (dy) ScrollTo(w, d->scrollY + (dy > 0 ? std::max(1, dy / 2) : std::min(-1, dy / 2)));
+        if (dx) {
+            const CodeBox& cb = d->codeBoxes[w->selBox];
+            d->ScrollCodeBox(w->selBox, cb.scrollX + (dx > 0 ? std::max(1, dx / 2) : std::min(-1, dx / 2)));
+        }
         UpdateCaretFromPoint(w, pt.x, pt.y);
         return 0;
     }
@@ -1767,6 +1794,7 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (!w->selecting) return 0;
         w->selecting = false;
+        w->selBox = -1;
         KillTimer(hwnd, kAutoScrollTimer);
         ReleaseCapture();
         if (d && w->pressLink >= 0 && !d->HasSelection() &&
@@ -1780,6 +1808,7 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_CAPTURECHANGED:
         w->selecting = false;
+        w->selBox = -1;
         w->dragBox = -1;
         KillTimer(hwnd, kAutoScrollTimer);
         return 0;
