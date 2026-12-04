@@ -29,7 +29,10 @@ void Reset() {
     Release(g_rt);
 }
 
+bool g_paused = false;                  // 印刷中など、一時的に GDI で描く
+
 bool Ensure() {
+    if (g_paused) return false;
     if (g_rt) return true;
     if (g_failed) return false;
     if (!g_factory && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &g_factory))) {
@@ -109,6 +112,8 @@ ID2D1SvgDocument* LoadSvg(SvgIcon icon, COLORREF fill, COLORREF gray) {
 }
 
 } // namespace
+
+void PauseSmoothDrawing(bool pause) { g_paused = pause; }
 
 void AaPolygon(HDC hdc, const POINT* pts, int n, COLORREF c) {
     if (n < 3) return;

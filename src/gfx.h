@@ -11,6 +11,9 @@ void AaLine(HDC hdc, float x1, float y1, float x2, float y2, float width, COLORR
 void AaRoundRect(HDC hdc, RECT r, float radius, COLORREF c);
 void AaEllipse(HDC hdc, RECT r, COLORREF c);
 
+// Direct2D を一時的に使わず GDI で描く（印刷中。プリンターの DC には Direct2D をつながない）
+void PauseSmoothDrawing(bool pause);
+
 // SVG のアイコン（exe に入れたもの。res\mdview.rc の RCDATA）
 enum SvgIcon {
     kIconCopy = 0,     // コピー

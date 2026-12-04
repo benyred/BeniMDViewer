@@ -807,7 +807,9 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                 // （空行も1つの塊として残す）
                 const std::wstring& text = expanded[li];
                 const std::vector<unsigned char>& cls = syn[li];
-                int cx = left + f.S(14);
+                const int startX = left + f.S(14);
+                const int limitX = right - f.S(14);   // 折り返すとき（印刷）の右端
+                int cx = startX;
                 size_t pos = 0;
                 do {
                     bool ja = pos < text.size() && codeJa(text[pos]);
@@ -819,8 +821,32 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                     it.syn = sc;
                     it.font = ja ? f.codeJa : f.code;
                     FM m = ja ? jm : cm;
-                    it.x = cx;
                     it.w = measure(it.font, it.text);
+                    // 印刷では横にスクロールできないので、右端で折り返す
+                    if (wrapCode && cx + it.w > limitX && !it.text.empty()) {
+                        select(it.font);
+                        int fit = FitChars(hdc, it.text.c_str(), (int)it.text.size(), limitX - cx);
+                        if (fit > 0 && fit < (int)it.text.size() && IS_LOW_SURROGATE(it.text[fit])) fit--;
+                        if (fit <= 0 && cx == startX) fit = 1;   // 1文字も入らない幅でも必ず進める
+                        if (fit <= 0) {   // この行には入らない：次の行へ
+                            maxRight = std::max(maxRight, cx);
+                            lines.push_back(std::move(ll));
+                            y += lh;
+                            ll = LayoutLine();
+                            ll.kind = LineKind::Code;
+                            ll.y = y; ll.h = lh; ll.x0 = left; ll.x1 = right;
+                            ll.box = boxIndex;
+                            ll.softWrap = true;
+                            cx = startX;
+                            continue;
+                        }
+                        if (fit < (int)it.text.size()) {
+                            end = pos + fit;
+                            it.text.resize(fit);
+                            it.w = measure(it.font, it.text);
+                        }
+                    }
+                    it.x = cx;
                     it.asc = m.asc;
                     it.h = m.h;
                     it.dy = (lh - cAsc - cDesc) / 2 + cAsc - m.asc;

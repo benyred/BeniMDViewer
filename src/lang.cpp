@@ -28,6 +28,8 @@ const wchar_t* const kText[S_COUNT][kLangCount] = {
     { L"ウィンドウを閉じる\tCtrl+Shift+W", L"Close Window\tCtrl+Shift+W",
       L"Fermer la fenêtre\tCtrl+Maj+W", L"Fenster schließen\tStrg+Umschalt+W",
       L"Chiudi finestra\tCtrl+Maiusc+W", L"关闭窗口\tCtrl+Shift+W", L"Cerrar ventana\tCtrl+Mayús+W" },
+    { L"印刷(&P)...\tCtrl+P", L"&Print...\tCtrl+P", L"&Imprimer...\tCtrl+P", L"&Drucken...\tStrg+P",
+      L"Stam&pa...\tCtrl+P", L"打印(&P)...\tCtrl+P", L"&Imprimir...\tCtrl+P" },
     { L"終了(&X)", L"E&xit", L"&Quitter", L"&Beenden", L"&Esci", L"退出(&X)", L"&Salir" },
 
     // ---- 編集 ----
@@ -146,6 +148,8 @@ const wchar_t* const kText[S_COUNT][kLangCount] = {
     { L"画像が見つかりません: ", L"Image not found: ", L"Image introuvable : ",
       L"Bild nicht gefunden: ", L"Immagine non trovata: ", L"找不到图片：",
       L"No se encontró la imagen: " },
+    { L"印刷できませんでした。", L"Could not print.", L"Impossible d'imprimer.",
+      L"Drucken fehlgeschlagen.", L"Impossibile stampare.", L"无法打印。", L"No se pudo imprimir." },
 };
 
 const wchar_t* const kNames[kLangCount] = {

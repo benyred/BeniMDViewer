@@ -15,6 +15,7 @@
 #include "settings.h"
 #include "gfx.h"
 #include "lang.h"
+#include "print.h"
 #include "theme.h"
 #include "view.h"
 
@@ -47,6 +48,7 @@ enum : UINT {
     IDM_THEME_LIGHT, IDM_THEME_DARK, IDM_THEME_SYSTEM,   // ThemeMode の順に並べる
     IDM_LANG_SYSTEM, IDM_LANG_FIRST,                      // IDM_LANG_FIRST + Lang（kLangCount 個）
     IDM_LANG_LAST = IDM_LANG_FIRST + kLangCount - 1,
+    IDM_PRINT,
     IDM_TAB_FIRST = 200,   // Alt+1 ～ Alt+9
 };
 
@@ -1574,6 +1576,8 @@ HMENU BuildMenu() {
     AppendMenuW(file, MF_STRING, IDM_CLOSE_TAB, T(S_M_CLOSE_TAB));
     AppendMenuW(file, MF_STRING, IDM_CLOSE_WINDOW, T(S_M_CLOSE_WINDOW));
     AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(file, MF_STRING, IDM_PRINT, T(S_M_PRINT));
+    AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(file, MF_STRING, IDM_EXIT, T(S_M_EXIT));
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)file, T(S_M_FILE));
 
@@ -1624,6 +1628,7 @@ HMENU BuildMenu() {
 HACCEL BuildAccelerators() {
     std::vector<ACCEL> a = {
         { FCONTROL | FVIRTKEY, 'O', IDM_OPEN },
+        { FCONTROL | FVIRTKEY, 'P', IDM_PRINT },
         { FCONTROL | FVIRTKEY, 'N', IDM_NEW_WINDOW },
         { FVIRTKEY, VK_F5, IDM_RELOAD },
         { FCONTROL | FSHIFT | FVIRTKEY, 'T', IDM_REOPEN_TAB },
@@ -1681,6 +1686,11 @@ void OnCommand(MainWindow* w, UINT id) {
     case IDM_PREV_TAB:     if (n > 1) ActivateTab(w, (w->active + n - 1) % n); break;
     case IDM_SET_FONT:     ChooseBodyFont(w); break;
     case IDM_SET_CODE_FONT: ChooseCodeFont(w); break;
+    case IDM_PRINT:
+        if (Document* d = w->Active())
+            PrintDocument(w->hwnd, *d, g_settings.fontPx, g_settings.fontFace, g_settings.codeFace,
+                          g_settings.theme, g_settings.accent);
+        break;
     case IDM_SET_COLOR:    ChooseAccent(w); break;
     case IDM_THEME_LIGHT:
     case IDM_THEME_DARK:

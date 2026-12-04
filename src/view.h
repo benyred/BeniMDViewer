@@ -138,6 +138,7 @@ public:
     int scrollY = 0;
     FILETIME mtime{};
     int zoomPx = 0;   // このタブだけの文字の大きさ（Ctrl+ホイール。0 ならふだんの大きさ。保存しない）
+    bool wrapCode = false;   // コードの長い行を折り返す（印刷用。画面では横スクロール）
     std::vector<std::wstring> headingIds;   // 見出しのページ内リンク名（文書の順）
     std::vector<int> headingY;              // 見出しの上端（文書座標）。レイアウトのたびに作り直す
     // ページ内リンク（# の後ろ）に当たる見出しの y。見つからなければ -1
