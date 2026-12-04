@@ -110,6 +110,10 @@ public:
     int contentHeight = 0;
     int scrollY = 0;
     FILETIME mtime{};
+    std::vector<std::wstring> headingIds;   // 見出しのページ内リンク名（文書の順）
+    std::vector<int> headingY;              // 見出しの上端（文書座標）。レイアウトのたびに作り直す
+    // ページ内リンク（# の後ろ）に当たる見出しの y。見つからなければ -1
+    int AnchorY(const std::wstring& id) const;
 
     bool Load(const std::wstring& path);
     bool Reload();

@@ -24,6 +24,8 @@ const UINT_PTR kAutoScrollTimer = 1;
 const UINT_PTR kCopiedTimer = 2;   // 「コピーしました」表示を消すタイマー
 const UINT_PTR kWatchTimer = 3;    // 表示中のファイルが更新されたかを確かめるタイマー（メインウィンドウ）
 const UINT kWatchInterval = 1000;
+const UINT_PTR kTabEdgeTimer = 5;  // タブをタブ列の端へドラッグしたときの自動スクロール
+const UINT_PTR kTipTimer = 6;      // タブのツールチップを出すまでの待ち
 
 // 単一インスタンス化：2回目以降の起動は、既存プロセスへパスを WM_COPYDATA で渡して終わる
 const wchar_t kInstanceMutex[] = L"Local\\mdview-single-instance";
@@ -46,6 +48,8 @@ const COLORREF kTabText      = RGB(80, 86, 94);
 const COLORREF kTabTextAct   = RGB(20, 24, 28);
 const COLORREF kCloseHover   = RGB(208, 213, 219);
 const COLORREF kHint         = RGB(140, 148, 158);
+const COLORREF kArrowOff     = RGB(188, 194, 201);   // 動かせないときの ◀▶
+const COLORREF kMarker       = RGB(150, 157, 166);   // 隠れたタブの縦線
 
 struct MainWindow {
     HWND hwnd = nullptr;
@@ -55,7 +59,10 @@ struct MainWindow {
     int active = -1;
 
     // タブ列
-    std::vector<RECT> tabRects, closeRects;
+    // tabRects：タブを描く位置（端で切れるタブは本来の幅のまま）。縦線のタブは縦線の位置
+    // tabVis：実際に見えている範囲（クリックの判定と描画の切り抜きに使う）
+    std::vector<RECT> tabRects, closeRects, tabVis;
+    std::vector<char> tabMarker;   // 隠れているタブ（端に細い縦線で1本ずつ描く）
     int hoverTab = -1;
     bool hoverClose = false;
     bool trackingLeave = false;
@@ -67,6 +74,16 @@ struct MainWindow {
     int tabGrabDx = 0;      // つかんだ位置とタブ左端の差
     int tabDragX = 0;       // ドラッグ中のタブを描く左端
     bool tabDetached = false;   // タブ列から離れて、半透明のタブを出している
+    int tabDragLastX = 0;       // ドラッグ中の最後のカーソル x（端での自動スクロール用）
+    int tabEdgeDir = 0;         // 端での自動スクロールの向き（-1 左 / 0 なし / 1 右）
+    // タブ列の横スクロール（タブ1枚単位）。tabFirst より前のタブは左端に、
+    // tabVisLast より後のタブは右端に、細い縦線で1本ずつ並べる（開いている数がいつも分かるように）
+    int tabFirst = 0, tabMaxFirst = 0, tabVisLast = -1;
+    int tabW = 0;            // タブ1枚の幅
+    int tabWheelAcc = 0;     // ホイールの端数（タッチパッド用）
+    int tabAreaL = 0, tabAreaR = 0;   // タブを描く範囲（左端の ◀▶ の右から）
+    RECT arrowRects[2] = {};          // ◀ ▶：前・次のタブへ（常に出す。タブが1つなら薄く描く）
+    int hoverArrow = -1, pressArrow = -1;
 
     // 本文の選択操作
     bool selecting = false;
@@ -513,7 +530,8 @@ LRESULT CALLBACK FindBarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 void UpdateTitle(MainWindow* w) {
     Document* d = w->Active();
-    std::wstring t = d ? d->title + L" - " + kAppName : std::wstring(kAppName);
+    // Sublime Text と同じく、フルパスを出す（同じ名前のファイルでも場所が分かるように）
+    std::wstring t = d ? d->path + L" - " + kAppName : std::wstring(kAppName);
     SetWindowTextW(w->hwnd, t.c_str());
 }
 
@@ -524,18 +542,71 @@ void LayoutTabs(MainWindow* w) {
     int n = (int)w->tabs.size();
     w->tabRects.assign(n, RECT{});
     w->closeRects.assign(n, RECT{});
-    if (n == 0) return;
-    int left = f.S(6);
-    int avail = rc.right - left - f.S(6);
-    int tw = std::min(f.S(220), std::max(f.S(72), avail / n));
+    w->tabVis.assign(n, RECT{});
+    w->tabMarker.assign(n, 0);
     int top = f.S(6), bottom = w->TabBarH();
-    for (int i = 0; i < n; ++i) {
-        RECT r = { left + i * tw, top, left + (i + 1) * tw, bottom };
+
+    // 左端に ◀▶（Sublime Text と同じ）。いつも同じ場所にあるよう、常に出す
+    int aw = f.S(22), ax = f.S(4);
+    w->arrowRects[0] = { ax, top + f.S(3), ax + aw, bottom - f.S(5) };
+    w->arrowRects[1] = { ax + aw, top + f.S(3), ax + 2 * aw, bottom - f.S(5) };
+    w->tabAreaL = ax + 2 * aw + f.S(8);
+    w->tabAreaR = std::max(w->tabAreaL, (int)rc.right - f.S(6));
+    if (n == 0) {
+        w->tabFirst = w->tabMaxFirst = 0;
+        w->tabVisLast = -1;
+        return;
+    }
+
+    // 入るなら最大 220 まで広げ、入らなければ 120 まで縮める。
+    // それでも入らなければ、隠れたタブを端に細い縦線（1枚に1本）で並べる
+    const int m = f.S(5);   // 縦線1本分の幅
+    int avail = w->tabAreaR - w->tabAreaL;
+    int tw = std::min(f.S(220), std::max(f.S(120), avail / n));
+    w->tabW = tw;
+    w->tabMaxFirst = 0;
+    while (w->tabMaxFirst < n - 1 && (n - w->tabMaxFirst) * tw > avail - w->tabMaxFirst * m)
+        w->tabMaxFirst++;
+    w->tabFirst = std::min(std::max(w->tabFirst, 0), w->tabMaxFirst);
+    const int first = w->tabFirst;
+
+    auto marker = [&](int i, int x) {
+        w->tabRects[i] = w->tabVis[i] = { x, top, x + m, bottom };
+        w->tabMarker[i] = 1;
+    };
+    auto full = [&](int i, int x, int visRight) {
+        RECT r = { x, top, x + tw, bottom };
         w->tabRects[i] = r;
+        w->tabVis[i] = { x, top, std::min(x + tw, visRight), bottom };
         int cs = f.S(18);
         int cx = r.right - f.S(8) - cs;
         int cy = (r.top + r.bottom - cs) / 2;
-        w->closeRects[i] = { cx, cy, cx + cs, cy + cs };
+        if (cx + cs <= visRight) w->closeRects[i] = { cx, cy, cx + cs, cy + cs };   // 切れたタブには × を付けない
+    };
+
+    int x = w->tabAreaL;
+    for (int i = 0; i < first; ++i, x += m) marker(i, x);   // 左に隠れたタブ
+
+    // 全部見えるタブの数 k（残りは右端の縦線にする）
+    int rest = n - first;
+    int k = rest;
+    while (k > 1 && k * tw + (rest - k) * m > w->tabAreaR - x) k--;
+    for (int i = first; i < first + k; ++i, x += tw) full(i, x, w->tabAreaR);
+    w->tabVisLast = first + k - 1;
+
+    int j = first + k;
+    if (j < n) {
+        // 縦線の手前に余りがあれば、次のタブを途中で切れた形で見せる（縦線1本分の場所も使う）
+        int leftover = w->tabAreaR - x - (n - j) * m;
+        if (leftover > f.S(24)) {
+            int visRight = x + leftover + m;
+            full(j, x, visRight);
+            x = visRight;
+            ++j;
+        } else {
+            x = w->tabAreaR - (n - j) * m;   // 縦線は右端にそろえる
+        }
+        for (; j < n; ++j, x += m) marker(j, x);
     }
 }
 
@@ -548,13 +619,177 @@ void InvalidateTabBar(MainWindow* w) {
 
 int HitTab(MainWindow* w, POINT pt, bool* onClose) {
     *onClose = false;
-    for (int i = 0; i < (int)w->tabRects.size(); ++i) {
-        if (PtInRect(&w->tabRects[i], pt)) {
+    if (pt.x < w->tabAreaL || pt.x >= w->tabAreaR) return -1;   // 端で切れて見えない部分は対象外
+    for (int i = 0; i < (int)w->tabVis.size(); ++i) {
+        if (PtInRect(&w->tabVis[i], pt)) {   // 縦線のタブも押せる（そのタブに切り替わる）
             *onClose = PtInRect(&w->closeRects[i], pt) != FALSE;
             return i;
         }
     }
     return -1;
+}
+
+// ◀ (0) / ▶ (1) のどちらの上か（なければ -1）
+int HitArrow(MainWindow* w, POINT pt) {
+    for (int k = 0; k < 2; ++k)
+        if (PtInRect(&w->arrowRects[k], pt)) return k;
+    return -1;
+}
+
+// ◀▶ は前・次のタブへの切り替え（Ctrl+Shift+Tab / Ctrl+Tab と同じ）。タブが1つなら押せない
+bool ArrowEnabled(MainWindow* w, int) {
+    return w->tabs.size() > 1;
+}
+
+// ----------------------------------------------------------------------
+// タブのツールチップ（フルパス）。見た目をそろえるため自前で描く
+// ----------------------------------------------------------------------
+
+const wchar_t kTipClass[] = L"MdViewTabTip";
+const COLORREF kTipBorder = RGB(170, 176, 184);
+HWND g_tip = nullptr;
+MainWindow* g_tipOwner = nullptr;
+std::wstring g_tipText;
+
+LRESULT CALLBACK TipProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        Fill(hdc, rc, kTipBorder);
+        RECT in = { rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1 };
+        Fill(hdc, in, kTabActive);
+        if (MainWindow* o = g_tipOwner) {
+            HGDIOBJ old = SelectObject(hdc, o->fonts.ui);
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, kTabTextAct);
+            RECT tr = { in.left + o->fonts.S(8), in.top, in.right - o->fonts.S(8), in.bottom };
+            DrawTextW(hdc, g_tipText.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+            SelectObject(hdc, old);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void HideTip(MainWindow* w) {
+    KillTimer(w->hwnd, kTipTimer);
+    if (g_tip && IsWindowVisible(g_tip)) ShowWindow(g_tip, SW_HIDE);
+    g_tipOwner = nullptr;
+}
+
+// マウスが乗っているタブのフルパスを、タブのすぐ下に出す
+void ShowTip(MainWindow* w, int i) {
+    if (i < 0 || i >= (int)w->tabs.size()) return;
+    if (!g_tip) {
+        g_tip = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, kTipClass, L"",
+                                WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, g_inst, nullptr);
+        if (!g_tip) return;
+    }
+    g_tipOwner = w;
+    g_tipText = w->tabs[i]->path;
+    const Fonts& f = w->fonts;
+
+    HDC hdc = GetDC(g_tip);
+    HGDIOBJ old = SelectObject(hdc, f.ui);
+    SIZE sz{};
+    GetTextExtentPoint32W(hdc, g_tipText.c_str(), (int)g_tipText.size(), &sz);
+    SelectObject(hdc, old);
+    ReleaseDC(g_tip, hdc);
+    int tw = sz.cx + f.S(16) + 2, th = sz.cy + f.S(10);
+
+    POINT cur;
+    GetCursorPos(&cur);
+    POINT below = { 0, w->tabRects[i].bottom + f.S(4) };
+    ClientToScreen(w->hwnd, &below);
+    int x = cur.x, y = below.y;
+    MONITORINFO mi = { sizeof(mi) };
+    if (GetMonitorInfoW(MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST), &mi)) {
+        x = std::max((int)mi.rcWork.left, std::min(x, (int)mi.rcWork.right - tw));
+        y = std::min(y, (int)mi.rcWork.bottom - th);
+    }
+    SetWindowPos(g_tip, HWND_TOPMOST, x, y, tw, th, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(g_tip, nullptr, FALSE);
+}
+
+// マウスが乗っているタブが変わったら、ツールチップを消して出し直しを待つ
+void ResetTip(MainWindow* w) {
+    HideTip(w);
+    if (w->hoverTab >= 0 && !w->tabDragging && w->pressArrow < 0) {
+        UINT ms = 500;
+        SystemParametersInfoW(SPI_GETMOUSEHOVERTIME, 0, &ms, 0);
+        SetTimer(w->hwnd, kTipTimer, std::max(ms, 400u), nullptr);
+    }
+}
+
+// スクロールなどでタブが動いたあと、カーソルの下のタブを数え直す
+void UpdateTabHover(MainWindow* w) {
+    POINT pt;
+    GetCursorPos(&pt);
+    ScreenToClient(w->hwnd, &pt);
+    RECT rc;
+    GetClientRect(w->hwnd, &rc);
+    bool onClose = false;
+    int i = (pt.y >= 0 && pt.y < w->TabBarH() && pt.x >= 0 && pt.x < rc.right)
+                ? HitTab(w, pt, &onClose) : -1;
+    if (w->tabDragging) i = -1;
+    if (i != w->hoverTab || onClose != w->hoverClose) {
+        w->hoverTab = i;
+        w->hoverClose = onClose;
+        ResetTip(w);
+    }
+}
+
+// 全部見える最初のタブを first にする（範囲外は収める）
+void ScrollTabsTo(MainWindow* w, int first) {
+    int old = w->tabFirst;
+    w->tabFirst = first;
+    LayoutTabs(w);   // 範囲に収める
+    if (w->tabFirst == old) return;
+    HideTip(w);
+    UpdateTabHover(w);
+    InvalidateTabBar(w);
+}
+
+// タブ i が縦線や途中で切れた形でなく、全部見えるようにする
+void EnsureTabVisible(MainWindow* w, int i) {
+    if (i < 0 || i >= (int)w->tabs.size()) return;
+    if (i < w->tabFirst) {
+        ScrollTabsTo(w, i);
+        return;
+    }
+    int first = w->tabFirst;
+    while (i > w->tabVisLast && w->tabFirst < w->tabMaxFirst) {
+        w->tabFirst++;
+        LayoutTabs(w);
+    }
+    if (w->tabFirst != first) {
+        HideTip(w);
+        UpdateTabHover(w);
+        InvalidateTabBar(w);
+    }
+}
+
+int TabWidth(MainWindow* w) {
+    return w->tabW > 0 ? w->tabW : w->fonts.S(120);
+}
+
+// タブ列の上でホイールを回したら横にスクロールする（下に回すと右へ）。タブ列の上なら true
+bool TabBarWheel(MainWindow* w, POINT spt, int delta, bool horizontal) {
+    POINT pt = spt;
+    ScreenToClient(w->hwnd, &pt);
+    RECT rc;
+    GetClientRect(w->hwnd, &rc);
+    if (pt.y < 0 || pt.y >= w->TabBarH() || pt.x < 0 || pt.x >= rc.right) return false;
+    // 1目盛りでタブ1枚分。タッチパッドの細かい量はためておく
+    w->tabWheelAcc += horizontal ? delta : -delta;
+    int steps = w->tabWheelAcc / WHEEL_DELTA;
+    w->tabWheelAcc -= steps * WHEEL_DELTA;
+    if (steps) ScrollTabsTo(w, w->tabFirst + steps);
+    return true;
 }
 
 // 表示中のタブのファイルが更新されていたら、黙って読み直す（スクロール位置はそのまま）。
@@ -573,6 +808,7 @@ void ActivateTab(MainWindow* w, int i) {
     w->active = i;
     if (w->tabs[i]->ChangedOnDisk()) w->tabs[i]->Reload();
     LayoutTabs(w);
+    if (!w->tabDragging) EnsureTabVisible(w, i);   // 選んだタブは見える位置へ
     InvalidateTabBar(w);
     UpdateTitle(w);
     RefreshView(w);
@@ -587,6 +823,7 @@ void CloseTab(MainWindow* w, int i) {
         w->tabDragging = false;
         if (GetCapture() == w->hwnd) ReleaseCapture();
     }
+    HideTip(w);
     g_closed.push_back(w->tabs[i]->path);
     w->tabs.erase(w->tabs.begin() + i);
     if (w->tabs.empty()) w->active = -1;
@@ -594,6 +831,7 @@ void CloseTab(MainWindow* w, int i) {
     else if (w->active >= (int)w->tabs.size()) w->active = (int)w->tabs.size() - 1;
     w->hoverTab = -1;
     LayoutTabs(w);
+    EnsureTabVisible(w, w->active);
     InvalidateTabBar(w);
     UpdateTitle(w);
     RefreshView(w);
@@ -604,12 +842,25 @@ void DragTabTo(MainWindow* w, int x) {
     int i = w->pressTab;
     int n = (int)w->tabs.size();
     if (i < 0 || i >= n) return;
-    int tw = w->tabRects[i].right - w->tabRects[i].left;
-    int minX = w->tabRects[0].left;
-    int maxX = w->tabRects[n - 1].left;
-    w->tabDragX = std::min(std::max(x - w->tabGrabDx, minX), maxX);
+    int tw = std::max(TabWidth(w), 1);
+    // 動かせるのは、全部見えているタブの範囲だけ
+    int vf = w->tabFirst, vl = std::max(w->tabVisLast, vf);
+    int minX = w->tabRects[vf].left;
+    int maxX = w->tabRects[vl].left;
+    int want = x - w->tabGrabDx;
+    w->tabDragLastX = x;
+    w->tabDragX = std::min(std::max(want, minX), maxX);
+    // 端の縦線のほうまで運んだら、タブ1枚ずつ自動でスクロールする
+    int dir = 0;
+    if (want < minX - tw / 3 && w->tabFirst > 0) dir = -1;
+    else if (want > maxX + tw / 3 && w->tabFirst < w->tabMaxFirst) dir = 1;
+    if (dir != w->tabEdgeDir) {
+        w->tabEdgeDir = dir;
+        if (dir) SetTimer(w->hwnd, kTabEdgeTimer, 250, nullptr);
+        else KillTimer(w->hwnd, kTabEdgeTimer);
+    }
 
-    int to = std::min(std::max((w->tabDragX + tw / 2 - minX) / std::max(tw, 1), 0), n - 1);
+    int to = std::min(std::max(vf + (w->tabDragX + tw / 2 - minX) / tw, vf), vl);
     if (to != i) {
         Document* act = w->Active();
         auto doc = std::move(w->tabs[i]);
@@ -691,6 +942,8 @@ void EndTabDrag(MainWindow* w) {
     w->tabDragging = false;
     w->tabDetached = false;
     w->pressTab = -1;
+    w->tabEdgeDir = 0;
+    KillTimer(w->hwnd, kTabEdgeTimer);
     HideGhost();
     if (was) InvalidateTabBar(w);
 }
@@ -754,7 +1007,7 @@ void DropTabOutside(MainWindow* w, int i, POINT spt) {
     UINT dpi = GetDpiForWindow(w->hwnd);
     RECT adj = {};
     AdjustWindowRectExForDpi(&adj, WS_OVERLAPPEDWINDOW, TRUE, WS_EX_ACCEPTFILES, dpi);
-    int x = spt.x - (w->fonts.S(6) + w->tabGrabDx) + adj.left;
+    int x = spt.x - (w->tabAreaL + w->tabGrabDx) + adj.left;
     int y = spt.y - w->tabPressPt.y + adj.top;
     HMONITOR mon = MonitorFromPoint(spt, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi = { sizeof(mi) };
@@ -798,14 +1051,49 @@ void PaintTabBar(MainWindow* w, HDC hdc) {
     Fill(mem, { 0, 0, W, H }, kBarBg);
     Fill(mem, { 0, H - 1, W, H }, kBarLine);
 
+    // ◀▶（区切り線は付けない。隠れたタブの縦線と見分けがつかなくなるため）
+    for (int k = 0; k < 2; ++k) {
+        const RECT& a = w->arrowRects[k];
+        bool on = ArrowEnabled(w, k);
+        if (on && (k == w->hoverArrow || k == w->pressArrow)) {
+            SelectObject(mem, GetStockObject(NULL_PEN));
+            SelectObject(mem, GetStockObject(DC_BRUSH));
+            SetDCBrushColor(mem, k == w->pressArrow ? kCloseHover : kTabHover);
+            RoundRect(mem, a.left, a.top, a.right, a.bottom, f.S(6), f.S(6));
+        }
+        int cx = (a.left + a.right) / 2, cy = (a.top + a.bottom) / 2;
+        int hw = f.S(4), hh = f.S(5);
+        int tip = (k == 0) ? cx - hw : cx + hw, base = (k == 0) ? cx + hw : cx - hw;
+        POINT tri[3] = { { tip, cy }, { base, cy - hh }, { base, cy + hh } };
+        SelectObject(mem, GetStockObject(NULL_PEN));
+        SelectObject(mem, GetStockObject(DC_BRUSH));
+        SetDCBrushColor(mem, on ? kTabText : kArrowOff);
+        Polygon(mem, tri, 3);
+    }
+    // タブは範囲の中だけに描く（入りきらないタブは端で切れる）
+    IntersectClipRect(mem, w->tabAreaL, 0, w->tabAreaR, H);
+
     // ドラッグ中のタブは他のタブの上に重ねて、カーソル位置に描く
     int dragged = w->tabDragging ? w->pressTab : -1;
     int n = (int)w->tabs.size();
     for (int k = 0; k <= n; ++k) {
         int i = (k < n) ? k : dragged;
         if (i < 0 || (k < n && i == dragged)) continue;
+        if (w->tabMarker[i] && i != dragged) {
+            // 隠れているタブ：細い縦線1本（開いているタブの数がいつも分かるように）
+            const RECT& m = w->tabRects[i];
+            int lx = (m.left + m.right) / 2;
+            COLORREF c = (i == w->active || i == w->hoverTab) ? kTabText : kMarker;
+            Fill(mem, { lx, m.top + f.S(5), lx + std::max(1, f.S(1)), m.bottom - f.S(7) }, c);
+            continue;
+        }
         RECT r = w->tabRects[i];
         RECT cr = w->closeRects[i];
+        int saved = SaveDC(mem);
+        if (i != dragged) {   // 途中で切れるタブは見えている範囲だけ描く
+            const RECT& v = w->tabVis[i];
+            IntersectClipRect(mem, v.left, v.top, v.right, v.bottom + f.S(10));
+        }
         if (i == dragged) {
             int dx = w->tabDragX - r.left;
             OffsetRect(&r, dx, 0);
@@ -834,12 +1122,13 @@ void PaintTabBar(MainWindow* w, HDC hdc) {
                 Fill(mem, { r.right - 1, r.top + f.S(8), r.right, r.bottom - f.S(8) }, kBarLine);
         }
 
-        RECT tr = { r.left + f.S(12), r.top, cr.left - f.S(4), r.bottom };
+        // 文字は × の手前まで（× を付けない切れたタブも同じ位置で切る）
+        RECT tr = { r.left + f.S(12), r.top, r.right - f.S(8) - f.S(18) - f.S(4), r.bottom };
         SetTextColor(mem, act ? kTabTextAct : kTabText);
         DrawTextW(mem, w->tabs[i]->title.c_str(), -1, &tr,
                   DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-        if (act || hov) {
+        if ((act || hov) && !IsRectEmpty(&cr)) {
             RECT c = cr;
             if (hov && w->hoverClose) {
                 SelectObject(mem, GetStockObject(NULL_PEN));
@@ -857,8 +1146,10 @@ void PaintTabBar(MainWindow* w, HDC hdc) {
             SelectObject(mem, op);
             DeleteObject(pen);
         }
+        RestoreDC(mem, saved);
     }
 
+    SelectClipRgn(mem, nullptr);
     BitBlt(hdc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
     SelectObject(mem, oldFont);
     SelectObject(mem, oldBmp);
@@ -956,7 +1247,20 @@ void ReloadActive(MainWindow* w) {
 // リンクを開く。Web はブラウザ、.md はタブ、その他のファイルはエクスプローラーで場所を表示
 void OpenLink(MainWindow* w, std::wstring url) {
     Document* d = w->Active();
-    if (!d || url.empty() || url[0] == L'#') return;   // ページ内リンクは今後対応
+    if (!d || url.empty()) return;
+
+    // ページ内リンク：その見出しが画面の上に来るようにスクロールする
+    if (url[0] == L'#') {
+        RefreshView(w);   // 見出しの位置を確実に持っておく
+        int y = d->AnchorY(PercentDecode(url.substr(1)));
+        if (y < 0) {
+            std::wstring msg = L"リンク先の見出しが見つかりませんでした。\n" + url;
+            MessageBoxW(w->hwnd, msg.c_str(), kAppName, MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        ScrollTo(w, y - w->fonts.S(12));
+        return;
+    }
 
     if (StartsWithI(url, L"http://") || StartsWithI(url, L"https://") || StartsWithI(url, L"mailto:")) {
         ShellExecuteW(w->hwnd, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -1265,6 +1569,11 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        if (!(GET_KEYSTATE_WPARAM(wp) & MK_CONTROL)) {
+            // 設定によってはフォーカスのある本文に届くので、カーソルがタブ列の上ならそちらを動かす
+            POINT spt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+            if (TabBarWheel(w, spt, delta, false)) return 0;
+        }
         if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {
             w->zoomRemainder += delta;
             while (w->zoomRemainder >= WHEEL_DELTA) { ApplyZoom(g_fontPx + 1); w->zoomRemainder -= WHEEL_DELTA; }
@@ -1291,6 +1600,8 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_MOUSEHWHEEL:   // 横ホイール・タッチパッドの横スワイプ
+        if (TabBarWheel(w, { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) }, GET_WHEEL_DELTA_WPARAM(wp), true))
+            return 0;
         ScrollCodeAtCursor(w, MulDiv(LineStep(w) * 3, GET_WHEEL_DELTA_WPARAM(wp), WHEEL_DELTA));
         return 0;
 
@@ -1543,13 +1854,34 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
 
     case WM_TIMER:
-        if (wp != kWatchTimer) break;
-        if (!IsIconic(hwnd)) ReloadIfChanged(w);   // 最小化中は表に出たときに確かめる
-        return 0;
+        if (wp == kWatchTimer) {
+            if (!IsIconic(hwnd)) ReloadIfChanged(w);   // 最小化中は表に出たときに確かめる
+            return 0;
+        }
+        if (wp == kTipTimer) {
+            KillTimer(hwnd, kTipTimer);
+            if (w->hoverTab >= 0 && !w->tabDragging && !IsIconic(hwnd))
+                ShowTip(w, w->hoverTab);
+            return 0;
+        }
+        if (wp == kTabEdgeTimer) {
+            // タブをタブ列の端までドラッグしている間、少しずつスクロールする
+            if (!w->tabDragging || w->tabDetached || !w->tabEdgeDir) {
+                w->tabEdgeDir = 0;
+                KillTimer(hwnd, kTabEdgeTimer);
+                return 0;
+            }
+            w->tabFirst += w->tabEdgeDir;   // タブ1枚ずつ
+            LayoutTabs(w);
+            DragTabTo(w, w->tabDragLastX);
+            return 0;
+        }
+        break;
 
     case WM_SIZE: {
         LayoutMain(w);
         LayoutTabs(w);
+        EnsureTabVisible(w, w->active);
         InvalidateTabBar(w);
         return 0;
     }
@@ -1572,6 +1904,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ReloadIfChanged(w);   // ほかのエディタで保存して戻ってきたとき、すぐ反映する
             return 0;
         }
+        HideTip(w);
         break;
 
     case WM_MOUSEMOVE: {
@@ -1583,6 +1916,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 w->tabDragging = true;
                 w->hoverTab = -1;
                 w->hoverClose = false;
+                HideTip(w);
             }
             if (w->tabDragging) {
                 POINT spt = pt;
@@ -1597,6 +1931,8 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (!w->tabDetached) {
                         // 外に出ている間は、元のタブは元の位置に描いておく
                         w->tabDetached = true;
+                        w->tabEdgeDir = 0;
+                        KillTimer(hwnd, kTabEdgeTimer);
                         w->tabDragX = w->tabRects[w->pressTab].left;
                         InvalidateTabBar(w);
                     }
@@ -1605,11 +1941,17 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        if (w->pressArrow >= 0) return 0;   // ◀▶ を押している間
         bool onClose = false;
         int i = HitTab(w, pt, &onClose);
-        if (i != w->hoverTab || onClose != w->hoverClose) {
-            w->hoverTab = i;
+        int ar = HitArrow(w, pt);
+        if (i != w->hoverTab || onClose != w->hoverClose || ar != w->hoverArrow) {
+            if (i != w->hoverTab) {
+                w->hoverTab = i;
+                ResetTip(w);
+            }
             w->hoverClose = onClose;
+            w->hoverArrow = ar;
             InvalidateTabBar(w);
         }
         if (!w->trackingLeave) {
@@ -1622,9 +1964,11 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_MOUSELEAVE:
         w->trackingLeave = false;
-        if (w->hoverTab != -1) {
+        HideTip(w);
+        if (w->hoverTab != -1 || w->hoverArrow != -1) {
             w->hoverTab = -1;
             w->hoverClose = false;
+            w->hoverArrow = -1;
             InvalidateTabBar(w);
         }
         return 0;
@@ -1632,6 +1976,17 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN:
     case WM_LBUTTONDBLCLK: {
         POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        HideTip(w);
+        int ar = HitArrow(w, pt);
+        if (ar >= 0) {
+            // ◀▶ はふつうのボタンと同じく、離したときに切り替える
+            if (ArrowEnabled(w, ar)) {
+                w->pressArrow = ar;
+                SetCapture(hwnd);
+                InvalidateTabBar(w);
+            }
+            return 0;
+        }
         bool onClose = false;
         int i = HitTab(w, pt, &onClose);
         if (i >= 0 && onClose) {
@@ -1646,7 +2001,9 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             w->pressClose = false;
             w->tabDragging = false;
             w->tabPressPt = pt;
-            w->tabGrabDx = pt.x - w->tabRects[i].left;
+            // 端で切れていたタブは ActivateTab で動いているので、つかむ位置はタブの中に収める
+            w->tabGrabDx = std::min(std::max((int)(pt.x - w->tabRects[i].left), 0),
+                                    (int)(w->tabRects[i].right - w->tabRects[i].left - 1));
             w->tabDragX = w->tabRects[i].left;
             SetCapture(hwnd);
         } else if (msg == WM_LBUTTONDBLCLK) {
@@ -1656,6 +2013,16 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_LBUTTONUP: {
+        if (w->pressArrow >= 0) {
+            POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+            int ar = w->pressArrow;
+            w->pressArrow = -1;
+            ReleaseCapture();
+            w->hoverArrow = HitArrow(w, pt);
+            InvalidateTabBar(w);
+            if (w->hoverArrow == ar) OnCommand(w, ar == 0 ? IDM_PREV_TAB : IDM_NEXT_TAB);
+            return 0;
+        }
         if (w->pressTab >= 0 && !w->pressClose) {
             bool detached = w->tabDragging && w->tabDetached;
             POINT spt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
@@ -1682,6 +2049,10 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         // Alt+Tab などでマウスを取られたら、ドラッグはその場で終わり（並べ替えた順番はそのまま）
         if ((HWND)lp != hwnd) {
             w->pressClose = false;
+            if (w->pressArrow >= 0) {
+                w->pressArrow = -1;
+                InvalidateTabBar(w);
+            }
             EndTabDrag(w);
         }
         return 0;
@@ -1695,8 +2066,14 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_MOUSEWHEEL:
-    case WM_MOUSEHWHEEL:
+    case WM_MOUSEHWHEEL: {
+        // タブ列の上ならタブ列を横にスクロール（Ctrl+ホイールの拡大縮小は本文へ）
+        POINT spt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        if (!(GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) &&
+            TabBarWheel(w, spt, GET_WHEEL_DELTA_WPARAM(wp), msg == WM_MOUSEHWHEEL))
+            return 0;
         return SendMessageW(w->view, msg, wp, lp);
+    }
 
     case WM_DROPFILES: {
         HDROP drop = (HDROP)wp;
@@ -1756,12 +2133,14 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
         LayoutTabs(w);
+        EnsureTabVisible(w, w->active);
         InvalidateRect(hwnd, nullptr, FALSE);
         RefreshView(w);
         return 0;
     }
 
     case WM_DESTROY: {
+        if (g_tipOwner == w) HideTip(w);
         g_windows.erase(std::remove(g_windows.begin(), g_windows.end(), w), g_windows.end());
         if (g_lastActive == w) g_lastActive = g_windows.empty() ? nullptr : g_windows.back();
         if (g_windows.empty()) PostQuitMessage(0);
@@ -1863,6 +2242,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     gc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     gc.lpszClassName = kGhostClass;
     RegisterClassExW(&gc);
+
+    WNDCLASSEXW tc = { sizeof(tc) };
+    tc.lpfnWndProc = TipProc;
+    tc.hInstance = hInst;
+    tc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    tc.lpszClassName = kTipClass;
+    RegisterClassExW(&tc);
 
     WNDCLASSEXW fc = { sizeof(fc) };
     fc.lpfnWndProc = FindBarProc;

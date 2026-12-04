@@ -122,6 +122,64 @@ static FILETIME GetMTime(const std::wstring& path) {
     return FILETIME{};
 }
 
+// 見出しの文字からページ内リンクの名前を作る（GitHub と同じ決まり）。
+// 英字は小文字にし、文字・数字・_・- 以外の記号は除き、空白は - にする。日本語はそのまま残す
+std::wstring MakeAnchorId(const std::wstring& text) {
+    std::wstring low = text;
+    if (!low.empty()) {
+        LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, text.c_str(), (int)text.size(),
+                      &low[0], (int)low.size(), nullptr, nullptr, 0);
+    }
+    std::wstring out;
+    for (wchar_t c : low) {
+        if (c == L' ') { out += L'-'; continue; }
+        if (c == L'-' || c == L'_') { out += c; continue; }
+        if (c >= 0xD800 && c <= 0xDFFF) { out += c; continue; }   // サロゲート（絵文字以外の拡張漢字など）は残す
+        WORD t1 = 0, t3 = 0;
+        GetStringTypeW(CT_CTYPE1, &c, 1, &t1);
+        GetStringTypeW(CT_CTYPE3, &c, 1, &t3);
+        if ((t1 & (C1_ALPHA | C1_DIGIT)) || (t3 & (C3_NONSPACING | C3_DIACRITIC | C3_VOWELMARK)))
+            out += c;
+    }
+    return out;
+}
+
+static void MakeHeadingIds(const std::vector<Block>& blocks, std::vector<std::wstring>* ids) {
+    ids->clear();
+    std::vector<std::pair<std::wstring, int>> used;   // 名前 → 使った回数
+    for (const Block& b : blocks) {
+        if (b.type != BlockType::Heading) continue;
+        std::wstring text;
+        for (const InlineRun& r : b.runs) text += r.text;
+        std::wstring id = MakeAnchorId(text);
+        auto it = std::find_if(used.begin(), used.end(), [&](auto& u) { return u.first == id; });
+        if (it == used.end()) {
+            used.push_back({ id, 1 });
+            ids->push_back(id);
+        } else {
+            // 同じ名前が続いたら -1、-2 … を付ける
+            std::wstring alt;
+            do {
+                alt = id + L"-" + std::to_wstring(it->second++);
+            } while (std::any_of(used.begin(), used.end(), [&](auto& u) { return u.first == alt; }));
+            used.push_back({ alt, 1 });
+            ids->push_back(alt);
+        }
+    }
+}
+
+int Document::AnchorY(const std::wstring& id) const {
+    if (id.empty()) return 0;   // 「#」だけなら先頭へ
+    // まず書かれたとおりに探し、無ければ同じ決まりで名前に直して探す（#はじめに や #Getting Started も通す）
+    const std::wstring alt = MakeAnchorId(id);
+    const std::wstring* keys[2] = { &id, &alt };
+    for (const std::wstring* key : keys) {
+        for (size_t i = 0; i < headingIds.size() && i < headingY.size(); ++i)
+            if (headingIds[i] == *key) return headingY[i];
+    }
+    return -1;
+}
+
 bool Document::Load(const std::wstring& p) {
     bool ok = false;
     std::wstring text = ReadTextFile(p, &ok);
@@ -130,6 +188,8 @@ bool Document::Load(const std::wstring& p) {
     size_t slash = p.find_last_of(L"\\/");
     title = (slash == std::wstring::npos) ? p : p.substr(slash + 1);
     blocks = ParseMarkdown(text);
+    MakeHeadingIds(blocks, &headingIds);
+    headingY.clear();
     mtime = GetMTime(p);
     lines.clear();
     links.clear();
@@ -285,6 +345,7 @@ bool Document::EnsureLayout(HDC hdc, const Fonts& f, int width) {
 void Document::Build(HDC hdc, const Fonts& f, int width) {
     lines.clear();
     links.clear();
+    headingY.clear();
     // 横スクロール位置は組み直しても引き継ぐ
     std::vector<int> oldScroll;
     for (const CodeBox& cb : codeBoxes) oldScroll.push_back(cb.scrollX);
@@ -660,6 +721,7 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
         int spacing = heading ? f.S(8) : f.S(10);
 
         if (heading && !lines.empty()) y += (lvl <= 2) ? f.S(18) : f.S(12);
+        if (heading) headingY.push_back(y);   // ページ内リンクの飛び先
 
         LayoutLine cur;
         cur.kind = LineKind::Text;
