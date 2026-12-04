@@ -299,7 +299,20 @@ std::wstring TexScript(const std::wstring& arg, bool sup) {
 }
 
 // s[i] から変換する。oneArg なら「引数1つ分」（{...} か1要素）だけ読む
+// TexConvert の入れ子の深さ。{{{{… を何千重にも書いた数式で落ちないよう、上限を超えたら残りをそのまま出す
+int g_texDepth = 0;
+const int kMaxTexDepth = 32;
+
 std::wstring TexConvert(const std::wstring& s, size_t& i, bool oneArg) {
+    struct DepthGuard {
+        DepthGuard() { ++g_texDepth; }
+        ~DepthGuard() { --g_texDepth; }
+    } guard;
+    if (g_texDepth > kMaxTexDepth) {
+        std::wstring rest = i < s.size() ? s.substr(i) : L"";
+        i = s.size();
+        return rest;
+    }
     std::wstring out;
     const size_t n = s.size();
     while (i < n) {
@@ -431,8 +444,26 @@ std::wstring TexToText(const std::wstring& tex) {
     return out;
 }
 
+// 入れ子（リンクの中の太字の中の…）の深さの上限。わざと何千重にも入れ子にした行で
+// 落ちないようにするため。これより深い部分は、書かれた文字のまま出す
+const int kMaxInlineDepth = 32;
+
+static std::vector<InlineRun> ParseInlineDepth(const std::wstring& s, int depth);
+
 std::vector<InlineRun> ParseInline(const std::wstring& s) {
+    return ParseInlineDepth(s, 0);
+}
+
+static std::vector<InlineRun> ParseInlineDepth(const std::wstring& s, int depth) {
     std::vector<InlineRun> runs;
+    if (depth > kMaxInlineDepth) {
+        if (!s.empty()) {
+            InlineRun r;
+            r.text = s;
+            runs.push_back(std::move(r));
+        }
+        return runs;
+    }
     std::wstring buf;
     auto flush = [&]() {
         if (!buf.empty()) {
@@ -520,7 +551,7 @@ std::vector<InlineRun> ParseInline(const std::wstring& s) {
             size_t j = s.find(L"~~", i + 2);
             if (j != std::wstring::npos && j > i + 2) {
                 flush();
-                AppendStyled(runs, ParseInline(s.substr(i + 2, j - i - 2)), ST_STRIKE, nullptr);
+                AppendStyled(runs, ParseInlineDepth(s.substr(i + 2, j - i - 2), depth + 1), ST_STRIKE, nullptr);
                 i = j + 2;
                 continue;
             }
@@ -535,7 +566,7 @@ std::vector<InlineRun> ParseInline(const std::wstring& s) {
                 size_t j = s.find(m, i + 2);
                 if (j != std::wstring::npos && j > i + 2) {
                     flush();
-                    AppendStyled(runs, ParseInline(s.substr(i + 2, j - i - 2)), ST_BOLD, nullptr);
+                    AppendStyled(runs, ParseInlineDepth(s.substr(i + 2, j - i - 2), depth + 1), ST_BOLD, nullptr);
                     i = j + 2;
                     continue;
                 }
@@ -556,7 +587,7 @@ std::vector<InlineRun> ParseInline(const std::wstring& s) {
                 }
                 if (j != std::wstring::npos) {
                     flush();
-                    AppendStyled(runs, ParseInline(s.substr(i + 1, j - i - 1)), ST_ITALIC, nullptr);
+                    AppendStyled(runs, ParseInlineDepth(s.substr(i + 1, j - i - 1), depth + 1), ST_ITALIC, nullptr);
                     i = j + 1;
                     continue;
                 }
@@ -588,7 +619,7 @@ std::vector<InlineRun> ParseInline(const std::wstring& s) {
                         r.alt = label;
                         runs.push_back(std::move(r));
                     } else {
-                        AppendStyled(runs, ParseInline(label), 0, &url);
+                        AppendStyled(runs, ParseInlineDepth(label, depth + 1), 0, &url);
                     }
                     i = cp + 1;
                     continue;

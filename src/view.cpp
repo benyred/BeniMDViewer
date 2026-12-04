@@ -280,6 +280,24 @@ static std::wstring ResolveImagePath(const std::wstring& docPath, std::wstring s
     return FullPath(dir + L"\\" + src);
 }
 
+// ネットワーク上のパス（\\サーバー\共有\…）なら、そのサーバー名（小文字）を返す。
+// パソコン内のパス（C:\… や \\?\C:\…）なら空。\\.\ などの特殊なパスは "\\." を返す
+static std::wstring NetworkServer(const std::wstring& p) {
+    if (p.size() < 2 || p[0] != L'\\' || p[1] != L'\\') return L"";
+    size_t start = 2;
+    if (_wcsnicmp(p.c_str(), L"\\\\?\\UNC\\", 8) == 0) {
+        start = 8;
+    } else if (p.size() >= 4 && (p[2] == L'?' || p[2] == L'.') && p[3] == L'\\') {
+        // \\?\C:\… はパソコン内のパス。それ以外（\\.\pipe など）は読まない
+        if (p[2] == L'?' && p.size() >= 6 && iswalpha(p[4]) && p[5] == L':') return L"";
+        return L"\\\\.";
+    }
+    size_t end = p.find(L'\\', start);
+    std::wstring server = p.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
+    for (wchar_t& c : server) c = (wchar_t)towlower(c);
+    return server.empty() ? L"\\\\." : server;
+}
+
 int Document::ImageIndex(const std::wstring& src) const {
     for (size_t i = 0; i < images.size(); ++i) if (images[i].src == src) return (int)i;
     return -1;
@@ -294,6 +312,15 @@ void Document::LoadImages() {
             im.src = r.src;
             if (!IsWebUrl(r.src) && !r.src.empty() && _wcsnicmp(r.src.c_str(), L"data:", 5) != 0) {
                 im.file = ResolveImagePath(path, r.src);
+                // ネットワーク上の画像は、開いただけでは読みに行かない（外部画像の枠で出し、クリックで開く）。
+                // 読みに行くと、Windows がそのサーバーにログイン情報を送ってしまうことがあり、
+                // つながらないサーバーだと画面が固まるため。md 自身と同じサーバーの画像だけは読む
+                std::wstring server = NetworkServer(im.file);
+                if (!server.empty() && (server == L"\\\\." || server != NetworkServer(path))) {
+                    im.file.clear();
+                    images.push_back(std::move(im));
+                    continue;
+                }
                 im.mtime = GetMTime(im.file);
                 DWORD attr = GetFileAttributesW(im.file.c_str());
                 if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY))
@@ -689,24 +716,28 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                     std::wstring text = t.text;
                     bool space = t.space;
                     while (!text.empty()) {
-                        int w = measure(t.font, text) + t.extra;
+                        // 測るのはセルの1行に入りうる長さまで（本文と同じ。長い語で固まらないように）
+                        const size_t limit = (size_t)std::max(1, width) + 1;
+                        std::wstring piece = text.size() > limit ? text.substr(0, limit) : text;
+                        int w = measure(t.font, piece) + t.extra;
                         int sp = (space && lineHas) ? spaceW : 0;
                         if (lineHas && x + sp + w > width) { newLine(); sp = 0; }
-                        if (!lineHas && w > width && text.size() > 1) {
+                        if (!lineHas && w > width && piece.size() > 1) {
                             select(t.font);
-                            int fit = FitChars(hdc, text.c_str(), (int)text.size(),
+                            int fit = FitChars(hdc, piece.c_str(), (int)piece.size(),
                                                std::max(0, width - t.extra));
-                            fit = std::min(std::max(fit, 1), (int)text.size() - 1);
-                            if (fit > 1 && IS_LOW_SURROGATE(text[fit])) fit--;
-                            std::wstring head = text.substr(0, fit);
+                            fit = std::min(std::max(fit, 1), (int)piece.size() - 1);
+                            if (fit > 1 && IS_LOW_SURROGATE(piece[fit])) fit--;
+                            std::wstring head = piece.substr(0, fit);
                             place(t, head, measure(t.font, head) + t.extra, 0, space);
                             newLine();
                             text.erase(0, fit);
                             space = false;
                             continue;
                         }
-                        place(t, text, w, sp, space);
-                        text.clear();
+                        place(t, piece, w, sp, space);
+                        text.erase(0, piece.size());
+                        space = false;
                     }
                 }
                 rowLines = std::max(rowLines, sub + 1);
@@ -816,6 +847,9 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                     unsigned char sc = pos < cls.size() ? cls[pos] : 0;
                     size_t end = pos;
                     while (end < text.size() && codeJa(text[end]) == ja && cls[end] == sc) end++;
+                    // 折り返すとき（印刷）は、1行に入りうる長さまでで区切って測る
+                    // （1文字は 1px 以上あるので、残りの幅の px 数より多い文字は入らない。長い行で固まらないように）
+                    if (wrapCode) end = std::min(end, pos + (size_t)std::max(1, limitX - cx) + 1);
                     LayoutItem it;
                     it.text = text.substr(pos, end - pos);
                     it.syn = sc;
@@ -1013,11 +1047,12 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                 auto addText = [&](std::wstring s, unsigned flags) {
                     bool first = true;
                     while (!s.empty()) {
-                        size_t take = s.size();
-                        if (measure(f.normal, s) > maxW && s.size() > 1) {
+                        // 測るのは1段に入りうる長さまで（本文と同じ。長い URL で固まらないように）
+                        size_t take = std::min(s.size(), (size_t)maxW + 1);
+                        if (measure(f.normal, s.substr(0, take)) > maxW && take > 1) {
                             select(f.normal);
-                            int fit = FitChars(hdc, s.c_str(), (int)s.size(), maxW);
-                            fit = std::min(std::max(fit, 1), (int)s.size() - 1);
+                            int fit = FitChars(hdc, s.c_str(), (int)take, maxW);
+                            fit = std::min(std::max(fit, 1), (int)take - 1);
                             if (fit > 1 && IS_LOW_SURROGATE(s[fit])) fit--;
                             take = (size_t)fit;
                         }
@@ -1110,28 +1145,33 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
             };
 
             while (!text.empty()) {
-                int w = measure(font, text) + extra;
+                // 測るのは「1行に入りうる長さ」まで。1文字は 1px 以上あるので、行の幅の px 数より
+                // 多い文字は1行に入らない（長い語の残り全部を毎回測ると、何万文字もある語で固まるため）
+                const size_t limit = (size_t)std::max(1, right - indent) + 1;
+                std::wstring piece = text.size() > limit ? text.substr(0, limit) : text;
+                int w = measure(font, piece) + extra;
                 int sp = (space && lineHas) ? spaceW : 0;
                 if (lineHas && x + sp + w > right) {
                     finish(true);
                     sp = 0;
                 }
                 // 1語が1行に収まらない（長い URL など）ときは文字単位で切る
-                if (!lineHas && x + w > right && text.size() > 1) {
+                if (!lineHas && x + w > right && piece.size() > 1) {
                     select(font);
-                    int fit = FitChars(hdc, text.c_str(), (int)text.size(),
+                    int fit = FitChars(hdc, piece.c_str(), (int)piece.size(),
                                        std::max(0, right - x - extra));
-                    fit = std::min(std::max(fit, 1), (int)text.size() - 1);
-                    if (fit > 1 && IS_LOW_SURROGATE(text[fit])) fit--;
-                    std::wstring head = text.substr(0, fit);
+                    fit = std::min(std::max(fit, 1), (int)piece.size() - 1);
+                    if (fit > 1 && IS_LOW_SURROGATE(piece[fit])) fit--;
+                    std::wstring head = piece.substr(0, fit);
                     place(head, measure(font, head) + extra, 0);
                     finish(true);
                     text.erase(0, fit);
                     space = false;
                     continue;
                 }
-                place(text, w, sp);
-                text.clear();
+                place(piece, w, sp);
+                text.erase(0, piece.size());
+                space = false;
             }
         }
         if (lineHas || !cur.items.empty() || toks.empty()) finish(false);
