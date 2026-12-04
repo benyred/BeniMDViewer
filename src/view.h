@@ -180,6 +180,7 @@ public:
     int CodeBoxAt(int x, int docY) const;          // その位置のブロック番号（なければ -1）
     RECT ThumbRect(int box) const;                 // 横スクロールバーのつまみ（文書座標）
     bool ScrollCodeBox(int box, int newScrollX);   // 変化したら true
+    void LoadImages();   // blocks に出てくる画像を読む（テーマで背景色が変わったときも呼ぶ）
 
 private:
     int XOf(HDC hdc, const TextPos& p) const;
@@ -187,7 +188,6 @@ private:
     int layoutWidth_ = -1;
     int layoutGen_ = -1;
     void Build(HDC hdc, const Fonts& f, int width);
-    void LoadImages();                                  // blocks に出てくる画像を読む
     int ImageIndex(const std::wstring& src) const;      // images の添字（なければ -1）
     void RunFind();   // findQuery で findMatches を作り直す（findCur は範囲内に収める）
     void PaintRange(HDC hdc, const Fonts& f, int li, int top, const TextPos& s, const TextPos& e,

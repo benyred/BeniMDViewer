@@ -18,7 +18,7 @@ if errorlevel 1 exit /b 1
 cl /nologo /utf-8 /std:c++17 /O1 /MT /EHsc /W3 /DUNICODE /D_UNICODE /DNOMINMAX ^
    src\*.cpp build\mdview.res /Fobuild\ /Fe:build\BeniMDViewer.exe ^
    /link /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF ^
-   user32.lib gdi32.lib shell32.lib comdlg32.lib ole32.lib windowscodecs.lib shlwapi.lib
+   user32.lib gdi32.lib shell32.lib comdlg32.lib ole32.lib windowscodecs.lib shlwapi.lib uxtheme.lib dwmapi.lib advapi32.lib
 if errorlevel 1 exit /b 1
 echo OK: build\BeniMDViewer.exe
 exit /b 0

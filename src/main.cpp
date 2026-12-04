@@ -5,6 +5,7 @@
 #include <commdlg.h>
 #include <objbase.h>
 #include <shlwapi.h>
+#include <uxtheme.h>
 #include <algorithm>
 #include <cwchar>
 #include <memory>
@@ -12,6 +13,7 @@
 #include <vector>
 #include "markdown.h"
 #include "settings.h"
+#include "theme.h"
 #include "view.h"
 
 namespace {
@@ -40,20 +42,11 @@ enum : UINT {
     IDM_EXIT, IDM_COPY, IDM_SELECT_ALL, IDM_ZOOM_IN, IDM_ZOOM_OUT, IDM_ZOOM_RESET,
     IDM_NEXT_TAB, IDM_PREV_TAB, IDM_ABOUT, IDM_FIND, IDM_FIND_NEXT, IDM_FIND_PREV,
     IDM_SET_THEME, IDM_SET_FONT, IDM_SET_COLOR, IDM_SET_LANGUAGE, IDM_SET_RESET,
+    IDM_THEME_LIGHT, IDM_THEME_DARK, IDM_THEME_SYSTEM,   // ThemeMode の順に並べる
     IDM_TAB_FIRST = 200,   // Alt+1 ～ Alt+9
 };
 
-// タブ列の配色
-const COLORREF kBarBg        = RGB(223, 227, 232);
-const COLORREF kBarLine      = RGB(200, 206, 213);
-const COLORREF kTabHover     = RGB(235, 238, 242);
-const COLORREF kTabActive    = RGB(255, 255, 255);
-const COLORREF kTabText      = RGB(80, 86, 94);
-const COLORREF kTabTextAct   = RGB(20, 24, 28);
-const COLORREF kCloseHover   = RGB(208, 213, 219);
-const COLORREF kHint         = RGB(140, 148, 158);
-const COLORREF kArrowOff     = RGB(188, 194, 201);   // 動かせないときの ◀▶
-const COLORREF kMarker       = RGB(150, 157, 166);   // 隠れたタブの縦線
+// 配色は theme.h の g_col
 
 struct MainWindow {
     HWND hwnd = nullptr;
@@ -238,9 +231,6 @@ void ScrollTo(MainWindow* w, int y) {
 // 検索欄（Ctrl+F）：ウィンドウの下に出す（Sublime Text 風）。閉じるのは Esc と ×
 // ----------------------------------------------------------------------
 
-const COLORREF kFindAccent = RGB(0xE5, 0x0B, 0x60);   // 入力欄の枠（入力中）と「見つかりません」
-const COLORREF kFindBtn    = RGB(236, 239, 243);       // Find / Find Prev ボタン
-const COLORREF kFindBtnHot = RGB(248, 249, 251);       // マウスが乗ったとき
 WNDPROC g_editProc = nullptr;                          // 入力欄（EDIT）の元のウィンドウ手続き
 
 // 本文・検索欄の位置をウィンドウの大きさに合わせる
@@ -413,8 +403,10 @@ LRESULT CALLBACK FindBarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
 
     case WM_CTLCOLOREDIT:
-        SetBkColor((HDC)wp, RGB(255, 255, 255));
-        return (LRESULT)GetStockObject(WHITE_BRUSH);
+        SetBkColor((HDC)wp, g_col.editBg);
+        SetTextColor((HDC)wp, g_col.tabTextAct);
+        SetDCBrushColor((HDC)wp, g_col.editBg);
+        return (LRESULT)GetStockObject(DC_BRUSH);
 
     case WM_ERASEBKGND:
         return 1;
@@ -431,23 +423,23 @@ LRESULT CALLBACK FindBarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 SetDCBrushColor(hdc, c);
                 FillRect(hdc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
             };
-            fill(rc, kBarBg);
-            fill({ 0, 0, rc.right, std::max(1, f.S(1)) }, kBarLine);
+            fill(rc, g_col.barBg);
+            fill({ 0, 0, rc.right, std::max(1, f.S(1)) }, g_col.barLine);
 
             // 入力欄の枠（入力中はピンク）
             bool focus = GetFocus() == w->findEdit;
             int t = std::max(1, f.S(1));
-            fill(L.box, focus ? kFindAccent : kBarLine);
-            fill({ L.box.left + t, L.box.top + t, L.box.right - t, L.box.bottom - t }, RGB(255, 255, 255));
+            fill(L.box, focus ? g_col.findAccent : g_col.barLine);
+            fill({ L.box.left + t, L.box.top + t, L.box.right - t, L.box.bottom - t }, g_col.editBg);
 
             // 件数
             SetBkMode(hdc, TRANSPARENT);
             HGDIOBJ oldFont = SelectObject(hdc, f.ui);
             Document* d = w->Active();
             std::wstring msgText;
-            COLORREF col = kTabText;
+            COLORREF col = g_col.tabText;
             if (d && !d->findQuery.empty()) {
-                if (d->findMatches.empty()) { msgText = L"0 / 0"; col = kFindAccent; }   // 見つからないときはピンク
+                if (d->findMatches.empty()) { msgText = L"0 / 0"; col = g_col.findAccent; }   // 見つからないときはピンク
                 else msgText = std::to_wstring(d->findCur + 1) + L" / " +
                                std::to_wstring(d->findMatches.size());
             }
@@ -458,19 +450,19 @@ LRESULT CALLBACK FindBarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // 「Find」「Find Prev」：文字だけの平らなボタン。乗ると明るくなる。一致が無いときは文字を薄く
             bool can = d && !d->findMatches.empty();
             auto button = [&](RECT r, const wchar_t* label, int id) {
-                fill(r, can && w->findHot == id ? kFindBtnHot : kFindBtn);
+                fill(r, can && w->findHot == id ? g_col.findBtnHot : g_col.findBtn);
                 SelectObject(hdc, f.ui);
-                SetTextColor(hdc, can ? kTabTextAct : kHint);
+                SetTextColor(hdc, can ? g_col.tabTextAct : g_col.hint);
                 DrawTextW(hdc, label, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
             };
             button(L.next, L"Find", 2);
             button(L.prev, L"Find Prev", 1);
 
             // ×（タブの × と同じ描き方）
-            if (w->findHot == 3) fill(L.close, kCloseHover);
+            if (w->findHot == 3) fill(L.close, g_col.closeHover);
             int cx = (L.close.left + L.close.right) / 2, cy = (L.close.top + L.close.bottom) / 2;
             int a = f.S(5);
-            HPEN pen = CreatePen(PS_SOLID, std::max(1, f.S(1)), kTabText);
+            HPEN pen = CreatePen(PS_SOLID, std::max(1, f.S(1)), g_col.tabText);
             HGDIOBJ op = SelectObject(hdc, pen);
             MoveToEx(hdc, cx - a, cy - a, nullptr); LineTo(hdc, cx + a + 1, cy + a + 1);
             MoveToEx(hdc, cx + a, cy - a, nullptr); LineTo(hdc, cx - a - 1, cy + a + 1);
@@ -638,7 +630,6 @@ bool ArrowEnabled(MainWindow* w, int) {
 // ----------------------------------------------------------------------
 
 const wchar_t kTipClass[] = L"MdViewTabTip";
-const COLORREF kTipBorder = RGB(170, 176, 184);
 HWND g_tip = nullptr;
 MainWindow* g_tipOwner = nullptr;
 std::wstring g_tipText;
@@ -650,13 +641,13 @@ LRESULT CALLBACK TipProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         HDC hdc = BeginPaint(hwnd, &ps);
         RECT rc;
         GetClientRect(hwnd, &rc);
-        Fill(hdc, rc, kTipBorder);
+        Fill(hdc, rc, g_col.tipBorder);
         RECT in = { rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1 };
-        Fill(hdc, in, kTabActive);
+        Fill(hdc, in, g_col.tabActive);
         if (MainWindow* o = g_tipOwner) {
             HGDIOBJ old = SelectObject(hdc, o->fonts.ui);
             SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, kTabTextAct);
+            SetTextColor(hdc, g_col.tabTextAct);
             RECT tr = { in.left + o->fonts.S(8), in.top, in.right - o->fonts.S(8), in.bottom };
             DrawTextW(hdc, g_tipText.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
             SelectObject(hdc, old);
@@ -884,16 +875,16 @@ LRESULT CALLBACK GhostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         HDC hdc = BeginPaint(hwnd, &ps);
         RECT rc;
         GetClientRect(hwnd, &rc);
-        Fill(hdc, rc, kBarLine);   // 1px の枠
+        Fill(hdc, rc, g_col.barLine);   // 1px の枠
         RECT in = { rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1 };
-        Fill(hdc, in, kTabActive);
+        Fill(hdc, in, g_col.tabActive);
         MainWindow* o = g_ghostOwner;
         Document* d = (o && o->pressTab >= 0 && o->pressTab < (int)o->tabs.size())
                           ? o->tabs[o->pressTab].get() : nullptr;
         if (o && d) {
             HGDIOBJ old = SelectObject(hdc, o->fonts.ui);
             SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, kTabTextAct);
+            SetTextColor(hdc, g_col.tabTextAct);
             RECT tr = { in.left + o->fonts.S(12), in.top, in.right - o->fonts.S(8), in.bottom };
             DrawTextW(hdc, d->title.c_str(), -1, &tr,
                       DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -1043,8 +1034,8 @@ void PaintTabBar(MainWindow* w, HDC hdc) {
     HGDIOBJ oldFont = SelectObject(mem, f.ui);
     SetBkMode(mem, TRANSPARENT);
 
-    Fill(mem, { 0, 0, W, H }, kBarBg);
-    Fill(mem, { 0, H - 1, W, H }, kBarLine);
+    Fill(mem, { 0, 0, W, H }, g_col.barBg);
+    Fill(mem, { 0, H - 1, W, H }, g_col.barLine);
 
     // ◀▶（区切り線は付けない。隠れたタブの縦線と見分けがつかなくなるため）
     for (int k = 0; k < 2; ++k) {
@@ -1053,7 +1044,7 @@ void PaintTabBar(MainWindow* w, HDC hdc) {
         if (on && (k == w->hoverArrow || k == w->pressArrow)) {
             SelectObject(mem, GetStockObject(NULL_PEN));
             SelectObject(mem, GetStockObject(DC_BRUSH));
-            SetDCBrushColor(mem, k == w->pressArrow ? kCloseHover : kTabHover);
+            SetDCBrushColor(mem, k == w->pressArrow ? g_col.closeHover : g_col.tabHover);
             RoundRect(mem, a.left, a.top, a.right, a.bottom, f.S(6), f.S(6));
         }
         int cx = (a.left + a.right) / 2, cy = (a.top + a.bottom) / 2;
@@ -1062,7 +1053,7 @@ void PaintTabBar(MainWindow* w, HDC hdc) {
         POINT tri[3] = { { tip, cy }, { base, cy - hh }, { base, cy + hh } };
         SelectObject(mem, GetStockObject(NULL_PEN));
         SelectObject(mem, GetStockObject(DC_BRUSH));
-        SetDCBrushColor(mem, on ? kTabText : kArrowOff);
+        SetDCBrushColor(mem, on ? g_col.tabText : g_col.arrowOff);
         Polygon(mem, tri, 3);
     }
     // タブは範囲の中だけに描く（入りきらないタブは端で切れる）
@@ -1078,7 +1069,7 @@ void PaintTabBar(MainWindow* w, HDC hdc) {
             // 隠れているタブ：細い縦線1本（開いているタブの数がいつも分かるように）
             const RECT& m = w->tabRects[i];
             int lx = (m.left + m.right) / 2;
-            COLORREF c = (i == w->active || i == w->hoverTab) ? kTabText : kMarker;
+            COLORREF c = (i == w->active || i == w->hoverTab) ? g_col.tabText : g_col.marker;
             Fill(mem, { lx, m.top + f.S(5), lx + std::max(1, f.S(1)), m.bottom - f.S(7) }, c);
             continue;
         }
@@ -1101,25 +1092,25 @@ void PaintTabBar(MainWindow* w, HDC hdc) {
             // 上の角を丸めたタブ（下端は本文とつながる）
             SelectObject(mem, GetStockObject(NULL_PEN));
             SelectObject(mem, GetStockObject(DC_BRUSH));
-            SetDCBrushColor(mem, kTabActive);
+            SetDCBrushColor(mem, g_col.tabActive);
             RoundRect(mem, r.left, r.top, r.right + 1, r.bottom + f.S(10), f.S(10), f.S(10));
         } else {
             if (hov) {
                 RECT hr = { r.left + f.S(2), r.top + f.S(2), r.right - f.S(2), r.bottom - f.S(4) };
                 SelectObject(mem, GetStockObject(NULL_PEN));
                 SelectObject(mem, GetStockObject(DC_BRUSH));
-                SetDCBrushColor(mem, kTabHover);
+                SetDCBrushColor(mem, g_col.tabHover);
                 RoundRect(mem, hr.left, hr.top, hr.right, hr.bottom, f.S(8), f.S(8));
             }
             // 隣り合う非アクティブなタブの間の区切り線
             bool nextActive = (i + 1 == w->active);
             if (!hov && !nextActive && i + 1 < (int)w->tabs.size() && i + 1 != w->hoverTab)
-                Fill(mem, { r.right - 1, r.top + f.S(8), r.right, r.bottom - f.S(8) }, kBarLine);
+                Fill(mem, { r.right - 1, r.top + f.S(8), r.right, r.bottom - f.S(8) }, g_col.barLine);
         }
 
         // 文字は × の手前まで（× を付けない切れたタブも同じ位置で切る）
         RECT tr = { r.left + f.S(12), r.top, r.right - f.S(8) - f.S(18) - f.S(4), r.bottom };
-        SetTextColor(mem, act ? kTabTextAct : kTabText);
+        SetTextColor(mem, act ? g_col.tabTextAct : g_col.tabText);
         DrawTextW(mem, w->tabs[i]->title.c_str(), -1, &tr,
                   DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
 
@@ -1128,11 +1119,11 @@ void PaintTabBar(MainWindow* w, HDC hdc) {
             if (hov && w->hoverClose) {
                 SelectObject(mem, GetStockObject(NULL_PEN));
                 SelectObject(mem, GetStockObject(DC_BRUSH));
-                SetDCBrushColor(mem, kCloseHover);
+                SetDCBrushColor(mem, g_col.closeHover);
                 Ellipse(mem, c.left, c.top, c.right + 1, c.bottom + 1);
             }
             int cx = (c.left + c.right) / 2, cy = (c.top + c.bottom) / 2, k = f.S(4);
-            HPEN pen = CreatePen(PS_SOLID, std::max(1, f.S(1)), kTabText);
+            HPEN pen = CreatePen(PS_SOLID, std::max(1, f.S(1)), g_col.tabText);
             HGDIOBJ op = SelectObject(mem, pen);
             MoveToEx(mem, cx - k, cy - k, nullptr);
             LineTo(mem, cx + k + 1, cy + k + 1);
@@ -1334,7 +1325,36 @@ void ApplyZoom(MainWindow* w, int px) {
 // ----------------------------------------------------------------------
 
 // 設定を変えたあと、すべてのウィンドウに反映する
+// ウィンドウの、自前で描かない部分（タイトルバー・本文のスクロールバー）をテーマに合わせる
+void ApplyWindowTheme(MainWindow* w) {
+    ApplyTitleBarTheme(w->hwnd);
+    // スクロールバーのダーク表示。Windows のエクスプローラーと同じ見た目を借りる（公開されていない
+    // 名前だが Windows 10 1809 以降で使える。使えない Windows ではいつもの見た目のまま）
+    SetWindowTheme(w->view, g_col.dark ? L"DarkMode_Explorer" : nullptr, nullptr);
+    DrawMenuBar(w->hwnd);
+    SetWindowPos(w->hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+// テーマと基準の色を作り直して、すべてのウィンドウを描き直す
+void ApplyThemeToAll() {
+    const bool wasDark = g_col.dark;
+    const COLORREF oldBg = g_col.bg;
+    ApplyColors(g_settings.theme, g_settings.accent);
+    if (g_col.dark != wasDark) ApplyMenuTheme();
+    for (MainWindow* w : g_windows) {
+        if (g_col.dark != wasDark) ApplyWindowTheme(w);
+        // 画像は透明な部分を背景色に重ねて持っているので、背景が変わったら読み直す
+        if (g_col.bg != oldBg)
+            for (auto& d : w->tabs) d->LoadImages();
+        InvalidateRect(w->hwnd, nullptr, FALSE);
+        InvalidateRect(w->view, nullptr, FALSE);
+        if (w->findBar) RedrawWindow(w->findBar, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    }
+}
+
 void ApplySettingsToAll() {
+    ApplyThemeToAll();
     for (MainWindow* w : g_windows) {
         SyncFonts(w);
         RefreshView(w);
@@ -1399,6 +1419,34 @@ void ResetSettings(MainWindow* w) {
     if (r != IDOK) return;
     g_settings = Settings();
     ApplySettingsToAll();
+    SaveSettingsOrWarn(w->hwnd);
+}
+
+// 「テーマ」：ライト / ダーク / Windows に合わせる
+void SetTheme(MainWindow* w, int mode) {
+    if (g_settings.theme == mode) return;
+    g_settings.theme = mode;
+    ApplyThemeToAll();
+    SaveSettingsOrWarn(w->hwnd);
+}
+
+// 「基準の色...」：Windows 標準の色の画面で選ぶ。リンク・選択・表の見出しなどはこの色から計算する
+void ChooseAccent(MainWindow* w) {
+    // 「作成した色」の欄。こちらからは何も入れない（白のまま）。起動中だけ覚えておく
+    static COLORREF custom[16] = {
+        RGB(255,255,255), RGB(255,255,255), RGB(255,255,255), RGB(255,255,255),
+        RGB(255,255,255), RGB(255,255,255), RGB(255,255,255), RGB(255,255,255),
+        RGB(255,255,255), RGB(255,255,255), RGB(255,255,255), RGB(255,255,255),
+        RGB(255,255,255), RGB(255,255,255), RGB(255,255,255), RGB(255,255,255) };
+    CHOOSECOLORW cc = { sizeof(cc) };
+    cc.hwndOwner = w->hwnd;
+    cc.rgbResult = g_settings.accent;
+    cc.lpCustColors = custom;
+    cc.Flags = CC_RGBINIT | CC_ANYCOLOR;
+    if (!ChooseColorW(&cc)) return;   // キャンセル
+    if (cc.rgbResult == g_settings.accent) return;
+    g_settings.accent = cc.rgbResult;
+    ApplyThemeToAll();
     SaveSettingsOrWarn(w->hwnd);
 }
 
@@ -1472,11 +1520,15 @@ HMENU BuildMenu() {
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)view, L"表示(&V)");
 
     // 設定（自前の設定画面は作らず、Windows 標準の画面とメニューで選ぶ）。
-    // テーマ・基準の色・言語はまだ作っていないので押せない状態
+    // 言語はまだ作っていないので押せない状態
     HMENU set = CreatePopupMenu();
-    AppendMenuW(set, MF_STRING | MF_GRAYED, IDM_SET_THEME, L"テーマ(&T)");
+    HMENU theme = CreatePopupMenu();   // 選んでいるものには WM_INITMENUPOPUP で印を付ける
+    AppendMenuW(theme, MF_STRING, IDM_THEME_LIGHT, L"ライト(&L)");
+    AppendMenuW(theme, MF_STRING, IDM_THEME_DARK, L"ダーク(&D)");
+    AppendMenuW(theme, MF_STRING, IDM_THEME_SYSTEM, L"Windows に合わせる(&W)");
+    AppendMenuW(set, MF_POPUP, (UINT_PTR)theme, L"テーマ(&T)");
     AppendMenuW(set, MF_STRING, IDM_SET_FONT, L"フォント(&F)...");
-    AppendMenuW(set, MF_STRING | MF_GRAYED, IDM_SET_COLOR, L"基準の色(&C)...");
+    AppendMenuW(set, MF_STRING, IDM_SET_COLOR, L"基準の色(&C)...");
     AppendMenuW(set, MF_STRING | MF_GRAYED, IDM_SET_LANGUAGE, L"言語(&L)");
     AppendMenuW(set, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(set, MF_STRING, IDM_SET_RESET, L"デフォルトに戻す(&D)");
@@ -1547,6 +1599,10 @@ void OnCommand(MainWindow* w, UINT id) {
     case IDM_NEXT_TAB:     if (n > 1) ActivateTab(w, (w->active + 1) % n); break;
     case IDM_PREV_TAB:     if (n > 1) ActivateTab(w, (w->active + n - 1) % n); break;
     case IDM_SET_FONT:     ChooseBodyFont(w); break;
+    case IDM_SET_COLOR:    ChooseAccent(w); break;
+    case IDM_THEME_LIGHT:
+    case IDM_THEME_DARK:
+    case IDM_THEME_SYSTEM: SetTheme(w, (int)(id - IDM_THEME_LIGHT)); break;
     case IDM_SET_RESET:    ResetSettings(w); break;
     case IDM_ABOUT:
         MessageBoxW(w->hwnd,
@@ -1630,10 +1686,10 @@ void PaintView(MainWindow* w, HWND hwnd) {
             }
             d->Paint(mem, w->fonts, W, H);
         } else {
-            Fill(mem, rc, RGB(255, 255, 255));
+            Fill(mem, rc, g_col.bg);
             HGDIOBJ of = SelectObject(mem, w->fonts.ui);
             SetBkMode(mem, TRANSPARENT);
-            SetTextColor(mem, kHint);
+            SetTextColor(mem, g_col.hint);
             const wchar_t* hint = L"Markdown ファイルをここにドロップしてください\nCtrl+O でも開けます";
             RECT tr = rc;
             DrawTextW(mem, hint, -1, &tr, DT_CENTER | DT_CALCRECT | DT_NOPREFIX);
@@ -1978,6 +2034,9 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     MainWindow* w = FromHwnd(hwnd);
     if (!w) return DefWindowProcW(hwnd, msg, wp, lp);
 
+    LRESULT menuResult = 0;   // ダークのときはメニューバーを自前で描く
+    if (HandleMenuBarMessage(hwnd, msg, wp, lp, &menuResult)) return menuResult;
+
     switch (msg) {
     case WM_CREATE:
         w->fonts.Create((int)GetDpiForWindow(hwnd), g_settings.fontPx, g_settings.fontFace);   // タブを開いたら SyncFonts で合わせる
@@ -1987,6 +2046,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         w->findBar = CreateWindowExW(0, kFindClass, L"", WS_CHILD | WS_CLIPCHILDREN,
                                      0, 0, 0, 0, hwnd, nullptr, g_inst, nullptr);
         DragAcceptFiles(hwnd, TRUE);
+        if (g_col.dark) ApplyWindowTheme(w);
         g_windows.push_back(w);
         if (!g_lastActive) g_lastActive = w;
         SetTimer(hwnd, kWatchTimer, kWatchInterval, nullptr);
@@ -2035,6 +2095,19 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_ERASEBKGND:
         return 1;
+
+    case WM_INITMENUPOPUP:
+        // テーマのサブメニューなら、選んでいるものに丸印を付ける（他のメニューでは何も起きない）
+        CheckMenuRadioItem((HMENU)wp, IDM_THEME_LIGHT, IDM_THEME_SYSTEM,
+                           IDM_THEME_LIGHT + g_settings.theme, MF_BYCOMMAND);
+        return 0;
+
+    case WM_SETTINGCHANGE:
+        // Windows のライト / ダークが切り替わった（「Windows に合わせる」のときだけ追う）
+        if (lp && lstrcmpW((const wchar_t*)lp, L"ImmersiveColorSet") == 0 &&
+            g_settings.theme == kThemeSystem && SystemIsDark() != g_col.dark)
+            ApplyThemeToAll();
+        break;
 
     case WM_ACTIVATE:
         if (LOWORD(wp) != WA_INACTIVE) {
@@ -2358,6 +2431,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     // settings.ini を読む（無ければ初期値のまま。ファイルは何か変えたときに作る）
     LoadSettings(&g_settings);
     g_settings.fontPx = std::min(std::max(g_settings.fontPx, kMinFontPx), kMaxFontPx);
+    ApplyColors(g_settings.theme, g_settings.accent);
+    if (g_col.dark) ApplyMenuTheme();
 
     WNDCLASSEXW wc = { sizeof(wc) };
     wc.style = CS_DBLCLKS;

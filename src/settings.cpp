@@ -1,10 +1,12 @@
 // 設定の保存と読み込み（exe と同じフォルダの settings.ini）
 #include "settings.h"
 #include <windows.h>
+#include <cwchar>
 
 namespace {
 
 const wchar_t kSection[] = L"View";
+const wchar_t* const kThemeNames[] = { L"light", L"dark", L"system" };   // ThemeMode の順
 
 } // namespace
 
@@ -24,6 +26,18 @@ void LoadSettings(Settings* s) {
     wchar_t face[LF_FACESIZE] = {};
     GetPrivateProfileStringW(kSection, L"FontFace", L"", face, LF_FACESIZE, path.c_str());
     s->fontFace = face;
+
+    wchar_t v[32] = {};
+    GetPrivateProfileStringW(kSection, L"Theme", L"", v, ARRAYSIZE(v), path.c_str());
+    for (int i = 0; i < 3; ++i)
+        if (lstrcmpiW(v, kThemeNames[i]) == 0) s->theme = i;
+    // 基準の色は "#e50b60" の形
+    GetPrivateProfileStringW(kSection, L"Accent", L"", v, ARRAYSIZE(v), path.c_str());
+    if (v[0] == L'#' && lstrlenW(v) == 7) {
+        wchar_t* end = nullptr;
+        unsigned long rgb = wcstoul(v + 1, &end, 16);
+        if (end && *end == 0) s->accent = RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+    }
 }
 
 bool SaveSettings(const Settings& s) {
@@ -40,8 +54,12 @@ bool SaveSettings(const Settings& s) {
         CloseHandle(h);
         if (!ok) return false;
     }
-    wchar_t v[16];
+    wchar_t v[16], accent[16];
     wsprintfW(v, L"%d", s.fontPx);
+    wsprintfW(accent, L"#%02x%02x%02x", GetRValue(s.accent), GetGValue(s.accent), GetBValue(s.accent));
+    const int theme = (s.theme >= 0 && s.theme < 3) ? s.theme : kThemeSystem;
     return WritePrivateProfileStringW(kSection, L"FontPx", v, path.c_str()) &&
-           WritePrivateProfileStringW(kSection, L"FontFace", s.fontFace.c_str(), path.c_str());
+           WritePrivateProfileStringW(kSection, L"FontFace", s.fontFace.c_str(), path.c_str()) &&
+           WritePrivateProfileStringW(kSection, L"Theme", kThemeNames[theme], path.c_str()) &&
+           WritePrivateProfileStringW(kSection, L"Accent", accent, path.c_str());
 }

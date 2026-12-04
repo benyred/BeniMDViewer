@@ -1,5 +1,6 @@
 #include "view.h"
 #include "image.h"
+#include "theme.h"
 #include <algorithm>
 #include <cctype>
 #include <climits>
@@ -8,32 +9,7 @@
 #include <cwchar>
 #include <cwctype>
 
-// ----------------------------------------------------------------------
-// 配色
-// ----------------------------------------------------------------------
-
-static const COLORREF kBg        = RGB(255, 255, 255);
-static const COLORREF kText      = RGB(31, 35, 40);
-static const COLORREF kMuted     = RGB(89, 99, 110);
-static const COLORREF kLink      = RGB(0xE5, 0x0B, 0x60);
-static const COLORREF kCodeBg    = RGB(246, 248, 250);
-static const COLORREF kCodeSpan  = RGB(234, 238, 242);
-static const COLORREF kRule      = RGB(216, 222, 228);
-static const COLORREF kQuoteBar  = RGB(208, 215, 222);
-static const COLORREF kSelBg     = RGB(0xFF, 0xD7, 0xE7);   // 選択の背景（ユーザー指定）
-static const COLORREF kScrollTrack    = RGB(232, 235, 239);
-static const COLORREF kScrollThumb    = RGB(190, 196, 204);
-static const COLORREF kScrollThumbHot = RGB(150, 158, 168);
-static const COLORREF kBtnBg     = RGB(255, 255, 255);
-static const COLORREF kBtnBorder = RGB(208, 215, 222);
-static const COLORREF kFindBorder = RGB(31, 35, 40);           // 検索で見つかった所の枠（黒）
-static const COLORREF kFindCur    = RGB(0xFF, 0xD7, 0xE7);   // 今の一致の塗り（選択と同じピンク）
-static const COLORREF kTableHead     = RGB(0xE5, 0x0B, 0x60);   // 表の見出し行（コーポレートカラーで白抜き。ユーザー指定）
-static const COLORREF kTableHeadText = RGB(255, 255, 255);      // 表の見出しの文字
-static const COLORREF kTableHeadSel  = RGB(0x9E, 0x07, 0x42);   // 表の見出しを選択したとき（白い文字が読める濃さ）
-static const COLORREF kTableEven     = RGB(246, 248, 250);      // 表の偶数行（薄いグレー。ユーザー指定）
-static const COLORREF kTaskBorder = RGB(0xCC, 0xCC, 0xCC);
-static const COLORREF kTaskFill   = RGB(0xFF, 0xFF, 0xFF);
+// 配色は theme.h の g_col（テーマと基準の色から計算）
 
 // ----------------------------------------------------------------------
 // フォント
@@ -255,7 +231,7 @@ void Document::LoadImages() {
                 DWORD attr = GetFileAttributesW(im.file.c_str());
                 if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY))
                     im.state = DocImage::Missing;
-                else if (LoadImagePixels(im.file, &im.w, &im.h, &im.px, kBg))
+                else if (LoadImagePixels(im.file, &im.w, &im.h, &im.px, g_col.bg))
                     im.state = DocImage::Shown;
                 // 読めない形式（SVG など）は外部画像と同じ扱い（クリックでブラウザで開く）
             }
@@ -1171,9 +1147,9 @@ static void DrawTaskBox(HDC hdc, int x, int y, int side, bool checked) {
     HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
     HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(DC_BRUSH));
     // NULL_PEN の RoundRect は右下が 1px 小さくなるので +1 する
-    SetDCBrushColor(hdc, kTaskBorder);
+    SetDCBrushColor(hdc, g_col.taskBorder);
     RoundRect(hdc, x, y, x + side + 1, y + side + 1, rad, rad);
-    SetDCBrushColor(hdc, kTaskFill);
+    SetDCBrushColor(hdc, g_col.taskFill);
     int irad = std::max(2, rad - 2 * bw);
     RoundRect(hdc, x + bw, y + bw, x + side - bw + 1, y + side - bw + 1, irad, irad);
     SelectObject(hdc, oldPen);
@@ -1185,7 +1161,7 @@ static void DrawTaskBox(HDC hdc, int x, int y, int side, bool checked) {
     const int t = std::max(2, (int)std::lround(side * 0.17));
     POINT pts[3] = { { x + P(0.20), y + P(0.50) }, { x + P(0.42), y + P(0.72) },
                      { x + P(0.84), y + P(0.30) } };
-    LOGBRUSH lb = { BS_SOLID, kLink, 0 };
+    LOGBRUSH lb = { BS_SOLID, g_col.link, 0 };
     HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_FLAT | PS_JOIN_MITER, t, &lb, 0, nullptr);
     HGDIOBJ old = SelectObject(hdc, pen);
     Polyline(hdc, pts, 3);
@@ -1195,23 +1171,23 @@ static void DrawTaskBox(HDC hdc, int x, int y, int side, bool checked) {
 
 // コピーボタン（押す前はコピーアイコン、押したあと 1.5 秒はチェックマーク）
 static void DrawCopyButton(HDC hdc, const Fonts& f, RECT r, bool done) {
-    HPEN border = CreatePen(PS_SOLID, 1, kBtnBorder);
+    HPEN border = CreatePen(PS_SOLID, 1, g_col.btnBorder);
     HGDIOBJ oldPen = SelectObject(hdc, border);
     HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(DC_BRUSH));
-    SetDCBrushColor(hdc, kBtnBg);
+    SetDCBrushColor(hdc, g_col.btnBg);
     RoundRect(hdc, r.left, r.top, r.right, r.bottom, f.S(6), f.S(6));
 
     int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
     int n = f.S(16);
-    if (done) DrawCheckIcon(hdc, cx - n / 2, cy - n / 2, n, kLink);
-    else DrawCopyIcon(hdc, cx - n / 2, cy - n / 2, n, kLink);
+    if (done) DrawCheckIcon(hdc, cx - n / 2, cy - n / 2, n, g_col.link);
+    else DrawCopyIcon(hdc, cx - n / 2, cy - n / 2, n, g_col.link);
     SelectObject(hdc, oldPen);
     SelectObject(hdc, oldBrush);
     DeleteObject(border);
 }
 
 void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
-    FillColor(hdc, 0, 0, width, height, kBg);
+    FillColor(hdc, 0, 0, width, height, g_col.bg);
     SetBkMode(hdc, TRANSPARENT);
     HGDIOBJ oldFont = SelectObject(hdc, f.normal);
 
@@ -1231,27 +1207,27 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
         switch (ll.kind) {
         case LineKind::Code:
         case LineKind::CodePad:
-            FillColor(hdc, ll.x0, top, ll.x1, top + ll.h, kCodeBg);
+            FillColor(hdc, ll.x0, top, ll.x1, top + ll.h, g_col.codeBg);
             break;
         case LineKind::HRule:
-            FillColor(hdc, ll.x0, top + ll.h / 2 - thin, ll.x1, top + ll.h / 2 + thin, kRule);
+            FillColor(hdc, ll.x0, top + ll.h / 2 - thin, ll.x1, top + ll.h / 2 + thin, g_col.rule);
             break;
         case LineKind::ThinRule:
-            FillColor(hdc, ll.x0, top + f.S(4), ll.x1, top + f.S(4) + thin, kRule);
+            FillColor(hdc, ll.x0, top + f.S(4), ll.x1, top + f.S(4) + thin, g_col.rule);
             break;
         case LineKind::TableRow: {
             // 見出し行と偶数行（2, 4, … 行目）は背景を塗る。見出しは上の罫線も引く。
             // 各行は下と縦の罫線を引く
             if (ll.header) {
-                FillColor(hdc, ll.x0, top, ll.x1, top + ll.h, kTableHead);
-                FillColor(hdc, ll.x0, top, ll.x1, top + thin, kRule);
+                FillColor(hdc, ll.x0, top, ll.x1, top + ll.h, g_col.tableHead);
+                FillColor(hdc, ll.x0, top, ll.x1, top + thin, g_col.rule);
             } else if (ll.tableRow % 2 == 0) {
-                FillColor(hdc, ll.x0, top, ll.x1, top + ll.h, kTableEven);
+                FillColor(hdc, ll.x0, top, ll.x1, top + ll.h, g_col.tableEven);
             }
-            FillColor(hdc, ll.x0, top + ll.h - thin, ll.x1, top + ll.h, kRule);
+            FillColor(hdc, ll.x0, top + ll.h - thin, ll.x1, top + ll.h, g_col.rule);
             for (size_t k = 0; k < ll.colX.size(); ++k) {
                 int vx = (k + 1 == ll.colX.size()) ? ll.colX[k] - thin : ll.colX[k];
-                FillColor(hdc, vx, top, vx + thin, top + ll.h, kRule);
+                FillColor(hdc, vx, top, vx + thin, top + ll.h, g_col.rule);
             }
             break;
         }
@@ -1273,14 +1249,14 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
                 SetStretchBltMode(hdc, oldMode);
             } else {
                 // 外部画像の枠（見つからない画像はアイコンを薄く）
-                FillColor(hdc, ll.x0, t, ll.x1, t + thin, kRule);
-                FillColor(hdc, ll.x0, b - thin, ll.x1, b, kRule);
-                FillColor(hdc, ll.x0, t, ll.x0 + thin, b, kRule);
-                FillColor(hdc, ll.x1 - thin, t, ll.x1, b, kRule);
+                FillColor(hdc, ll.x0, t, ll.x1, t + thin, g_col.rule);
+                FillColor(hdc, ll.x0, b - thin, ll.x1, b, g_col.rule);
+                FillColor(hdc, ll.x0, t, ll.x0 + thin, b, g_col.rule);
+                FillColor(hdc, ll.x1 - thin, t, ll.x1, b, g_col.rule);
                 const int iconH = f.S(32);
                 const bool missing = im && im->state == DocImage::Missing;
                 DrawImageIcon(hdc, ll.x0 + f.S(8), top + ll.subH, iconH,
-                              missing ? kScrollThumb : kLink);
+                              missing ? g_col.scrollThumb : g_col.link);
             }
             break;
         }
@@ -1289,7 +1265,7 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
         }
 
         if (ll.quoteX >= 0)
-            FillColor(hdc, ll.quoteX, top, ll.quoteX + f.S(4), top + ll.h, kQuoteBar);
+            FillColor(hdc, ll.quoteX, top, ll.quoteX + f.S(4), top + ll.h, g_col.quoteBar);
 
         // インラインコードの背景（選択の反転より先に塗る）
         // 表の見出しは白抜きなので、コードも灰色の地を付けず白い文字にする（選択したときも読めるように）
@@ -1297,7 +1273,7 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
         for (const LayoutItem& item : ll.items) {
             if ((item.flags & IF_CODE) && !headRow) {
                 int ty = top + item.dy;
-                FillColor(hdc, item.x, ty - f.S(1), item.x + item.w, ty + item.h + f.S(1), kCodeSpan);
+                FillColor(hdc, item.x, ty - f.S(1), item.x + item.w, ty + item.h + f.S(1), g_col.codeSpan);
             }
         }
 
@@ -1328,7 +1304,7 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
                     TextPos{ li, ii + 1, 0 } < selE)
                     ex = ll.items[ii + 1].x;
                 int by = top + ll.padY + ll.CellDy(item.cell) + SubLine(ll, item) * ll.subH;
-                FillColor(hdc, sx, by, ex, by + ll.subH, ll.header ? kTableHeadSel : kSelBg);
+                FillColor(hdc, sx, by, ex, by + ll.subH, ll.header ? g_col.tableHeadSel : g_col.selBg);
             }
         } else if (sel && ll.kind == LineKind::Image && li >= selS.line && li <= selE.line) {
             // 外部画像の枠は文字が段に分かれるので、段ごとに選ばれた部分だけを塗る
@@ -1338,7 +1314,7 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
                 TextPos to = std::min(TextPos{ li, ii, (int)item.text.size() }, selE);
                 if (!(from < to)) continue;
                 int sx = XOf(hdc, from), ex = XOf(hdc, to);
-                FillColor(hdc, sx, top + item.dy - f.S(1), ex, top + item.dy + item.h + f.S(1), kSelBg);
+                FillColor(hdc, sx, top + item.dy - f.S(1), ex, top + item.dy + item.h + f.S(1), g_col.selBg);
             }
         } else if (sel && !ll.items.empty() && li >= selS.line && li <= selE.line) {
             int sx = (li == selS.line) ? XOf(hdc, selS) : ll.items.front().x;
@@ -1349,7 +1325,7 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
                 sx = std::max(sx, ll.x0);
                 ex = std::min(ex, ll.x1);
             }
-            if (ex > sx) FillColor(hdc, sx, top, ex, top + ll.h, kSelBg);
+            if (ex > sx) FillColor(hdc, sx, top, ex, top + ll.h, g_col.selBg);
         }
 
         for (size_t ii = 0; ii < ll.items.size(); ++ii) {
@@ -1358,7 +1334,7 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
             int ty = top + item.dy;
 
             if (ll.kind == LineKind::Code) {
-                SetTextColor(hdc, kText);
+                SetTextColor(hdc, g_col.text);
                 RECT clip = { ll.x0, top, ll.x1, top + ll.h };
                 int sx = codeBoxes[ll.box].scrollX;
                 ExtTextOutW(hdc, item.x - sx, ty, ETO_CLIPPED, &clip,
@@ -1375,12 +1351,12 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
 
             int tx = item.x + item.pad;
 
-            COLORREF col = kText;
-            if (item.flags & IF_LINK) col = kLink;
-            else if (item.flags & (IF_MUTED | IF_PREFIX)) col = kMuted;
+            COLORREF col = g_col.text;
+            if (item.flags & IF_LINK) col = g_col.link;
+            else if (item.flags & (IF_MUTED | IF_PREFIX)) col = g_col.muted;
             // 表の見出しは白抜き（インラインコードも含む）
             const bool headWhite = ll.kind == LineKind::TableRow && ll.header;
-            if (headWhite) col = kTableHeadText;
+            if (headWhite) col = g_col.tableHeadText;
             SetTextColor(hdc, col);
             if (ll.kind == LineKind::Image && !(item.flags & IF_PREFIX)) {
                 // 外部画像の枠の文字は、枠からはみ出さない（長い URL など）
@@ -1397,7 +1373,7 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
                     SameRow(ll, ll.items[ii + 1], item))
                     ux = ll.items[ii + 1].x;
                 FillColor(hdc, item.x, ty + item.asc + thin, ux, ty + item.asc + 2 * thin,
-                          headWhite ? kTableHeadText : kLink);
+                          headWhite ? g_col.tableHeadText : g_col.link);
             }
             if (item.flags & IF_STRIKE) {
                 int sy = ty + item.asc * 6 / 10;
@@ -1413,11 +1389,11 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
         if (cb.Scrollable()) {
             RECT t = cb.track;
             OffsetRect(&t, 0, -scrollY);
-            FillColor(hdc, t.left, t.top, t.right, t.bottom, kScrollTrack);
+            FillColor(hdc, t.left, t.top, t.right, t.bottom, g_col.scrollTrack);
             RECT th = ThumbRect(bi);
             OffsetRect(&th, 0, -scrollY);
             FillColor(hdc, th.left, th.top, th.right, th.bottom,
-                      bi == hoverBox ? kScrollThumbHot : kScrollThumb);
+                      bi == hoverBox ? g_col.scrollThumbHot : g_col.scrollThumb);
         }
         if (bi == hoverBox || bi == copiedBox) {
             RECT r = cb.copyBtn;
@@ -1847,10 +1823,10 @@ void Document::PaintRange(HDC hdc, const Fonts& f, int li, int top, const TextPo
     }
 
     const int radius = f.S(5);
-    HPEN pen = CreatePen(PS_SOLID, std::max(1, f.S(1)), kFindBorder);
+    HPEN pen = CreatePen(PS_SOLID, std::max(1, f.S(1)), g_col.findBorder);
     HGDIOBJ oldPen = SelectObject(hdc, pen);
     HGDIOBJ oldBrush = SelectObject(hdc, fill ? GetStockObject(DC_BRUSH) : GetStockObject(NULL_BRUSH));
-    if (fill) SetDCBrushColor(hdc, kFindCur);
+    if (fill) SetDCBrushColor(hdc, g_col.findCur);
     for (const RECT& r : rects) RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
     SelectObject(hdc, oldBrush);
     SelectObject(hdc, oldPen);
