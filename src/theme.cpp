@@ -64,13 +64,13 @@ void SetNeutralLight(Colors& c) {
     c.btnBg       = RGB(255, 255, 255);
     c.btnBorder   = RGB(208, 215, 222);
     c.findBorder  = RGB(31, 35, 40);        // 検索の候補の枠（黒）
-    c.tableEven   = RGB(246, 248, 250);     // 表の偶数行（薄いグレー。ユーザー指定）
+    c.tableEven   = RGB(246, 248, 250);     // 表の偶数行（薄いグレー）
     c.taskBorder  = RGB(0xCC, 0xCC, 0xCC);
     c.taskFill    = RGB(0xFF, 0xFF, 0xFF);
     // コードの色分け（GitHub のライトと同じ系統）
     c.syn[SC_PLAIN]   = c.text;
     c.syn[SC_KEYWORD] = RGB(0xCF, 0x22, 0x2E);
-    c.syn[SC_STRING]  = RGB(0x11, 0x63, 0x29);   // 緑（ユーザー了承）
+    c.syn[SC_STRING]  = RGB(0x11, 0x63, 0x29);   // 緑
     c.syn[SC_COMMENT] = RGB(0x6E, 0x77, 0x81);
     c.syn[SC_NUMBER]  = RGB(0x05, 0x50, 0xAE);
     c.syn[SC_FUNC]    = RGB(0x82, 0x50, 0xDF);
@@ -95,7 +95,7 @@ void SetNeutralLight(Colors& c) {
     c.tipBorder   = RGB(170, 176, 184);
 }
 
-// ダーク：背景 #2b2b30（ユーザー決定。青みをほぼ持たない中立の灰色）
+// ダーク：背景 #2b2b30（青みをほぼ持たない中立の灰色）
 void SetNeutralDark(Colors& c) {
     c.dark = true;
     c.bg          = RGB(0x2B, 0x2B, 0x30);
@@ -117,7 +117,7 @@ void SetNeutralDark(Colors& c) {
     // コードの色分け（GitHub のダークと同じ系統）
     c.syn[SC_PLAIN]   = c.text;
     c.syn[SC_KEYWORD] = RGB(0xFF, 0x7B, 0x72);
-    c.syn[SC_STRING]  = RGB(0x7E, 0xE7, 0x87);   // 薄い緑（ユーザー了承）
+    c.syn[SC_STRING]  = RGB(0x7E, 0xE7, 0x87);   // 薄い緑
     c.syn[SC_COMMENT] = RGB(0x8B, 0x94, 0x9E);
     c.syn[SC_NUMBER]  = RGB(0x79, 0xC0, 0xFF);
     c.syn[SC_FUNC]    = RGB(0xD2, 0xA8, 0xFF);
@@ -162,7 +162,7 @@ void ApplyColors(int mode, COLORREF accent) {
     const Hsl a = ToHsl(accent);
     if (!dark) {
         c.link  = accent;
-        // 選択の背景：同じ色相でとても薄く。#e50b60 から #ffd6e6（ユーザー指定の #ffd7e7 とほぼ同じ）になる
+        // 選択の背景：同じ色相でとても薄く。#e50b60 から #ffd6e6 になる
         c.selBg = FromHsl({ a.h, std::min(1.0, a.s * 1.1), 0.92 });
     } else {
         // ダークの背景の上では基準の色そのままだと暗くて読みにくいので、明るさだけ上げる
@@ -171,11 +171,11 @@ void ApplyColors(int mode, COLORREF accent) {
     }
     c.findCur    = c.selBg;      // 今の一致の塗り（選択と同じ）
     c.findAccent = c.link;       // 検索欄の枠（入力中）と「見つかりません」
-    // コードのキーワードと HTML のタグ名は基準の色（ユーザー決定。ダークでは明るくした色）
+    // コードのキーワードと HTML のタグ名は基準の色（ダークでは明るくした色）
     c.syn[SC_KEYWORD] = c.link;
     c.syn[SC_TAG]     = c.link;
 
-    // 表の見出し：基準の色で塗り、文字は明るさに合わせて白か黒（ユーザー決定）
+    // 表の見出し：基準の色で塗り、文字は明るさに合わせて白か黒
     c.tableHead = accent;
     const bool headLight = IsLight(accent);
     c.tableHeadText = headLight ? RGB(0, 0, 0) : RGB(255, 255, 255);

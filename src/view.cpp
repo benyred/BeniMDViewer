@@ -1212,7 +1212,7 @@ static void FillColor(HDC hdc, int l, int t, int r, int b, COLORREF c) {
     FillRect(hdc, &rc, (HBRUSH)GetStockObject(DC_BRUSH));
 }
 
-// コピーアイコン（ユーザー作の SVG\copy.svg。viewBox 32x32 の座標をそのまま使う）
+// コピーアイコン（アイコン SVG の copy.svg。viewBox 32x32 の座標をそのまま使う）
 // 長方形だけでできているので、画像にせず、ピクセル境界にそろえて描く（どの拡大率でもぼやけない）
 static void DrawCopyIcon(HDC hdc, int x0, int y0, int n, COLORREF c) {
     auto P = [n](double v) { return (int)std::lround(v * n / 32.0); };
@@ -1244,7 +1244,7 @@ static void DrawCheckIcon(HDC hdc, int x0, int y0, int n, COLORREF c) {
     DeleteObject(pen);
 }
 
-// 外部画像のアイコン（ユーザー作の SVG\image.svg。viewBox 32x32 の座標をそのまま使う）
+// 外部画像のアイコン（アイコン SVG の image.svg。viewBox 32x32 の座標をそのまま使う）
 // n は一辺（コピーアイコンと同じ正方形の枠）。中の絵は 30x20 の 3:2。
 // 山の斜めの線は、登り同士・下り同士が平行になっている
 static void DrawImageIcon(HDC hdc, int x0, int y0, int n, COLORREF c) {
@@ -1274,10 +1274,10 @@ static void DrawImageIcon(HDC hdc, int x0, int y0, int n, COLORREF c) {
     SelectObject(hdc, oldBrush);
 }
 
-// タスクリストのチェックボックス（ユーザー指定：枠 #ccc・中 #fff・チェック #e50b60）
+// タスクリストのチェックボックス（枠 #ccc・中 #fff・チェック #e50b60）
 // 角丸の枠は、枠色の角丸を塗ってから内側を白で塗って作る（枠の太さが均一になる）
 static void DrawTaskBox(HDC hdc, int x, int y, int side, bool checked) {
-    // ユーザー作の SVG（check.svg / checked.svg）。枠の #ccc はテーマの灰色、チェックは基準の色
+    // アイコン SVG（check.svg / checked.svg）。枠の #ccc はテーマの灰色、チェックは基準の色
     if (DrawSvgIcon(hdc, checked ? kIconChecked : kIconCheck, x, y, side, g_col.link, g_col.taskBorder))
         return;
     const int bw = std::max(1, (int)std::lround(side / 8.0));   // 枠の太さ
@@ -1317,7 +1317,7 @@ static void DrawCopyButton(HDC hdc, const Fonts& f, RECT r, bool done) {
 
     int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
     int n = f.S(16);
-    // ユーザー作の SVG（読めないときはコードで描く）
+    // アイコン SVG（読めないときはコードで描く）
     if (!DrawSvgIcon(hdc, done ? kIconCopied : kIconCopy, cx - n / 2, cy - n / 2, n, g_col.link, g_col.link)) {
         if (done) DrawCheckIcon(hdc, cx - n / 2, cy - n / 2, n, g_col.link);
         else DrawCopyIcon(hdc, cx - n / 2, cy - n / 2, n, g_col.link);

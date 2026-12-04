@@ -471,7 +471,7 @@ LRESULT CALLBACK FindBarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             RECT cr = L.count;
             DrawTextW(hdc, msgText.c_str(), -1, &cr, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
 
-            // 虫眼鏡（入力欄の頭。ユーザー作の search.svg。読めないときは GDI で丸と柄を描く）
+            // 虫眼鏡（入力欄の頭。アイコン SVG の search.svg。読めないときは GDI で丸と柄を描く）
             const int iconN = f.S(16);
             if (!DrawSvgIcon(hdc, kIconSearch, L.icon.left + (L.icon.right - L.icon.left - iconN) / 2 + f.S(1),
                              (L.icon.top + L.icon.bottom - iconN) / 2, iconN, g_col.tabText, g_col.tabText)) {

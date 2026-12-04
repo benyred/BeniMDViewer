@@ -41,7 +41,7 @@ std::vector<int> Paginate(const Document& d, int pageH) {
 void PrintDocument(HWND owner, const Document& src, int fontPx, const std::wstring& bodyFace,
                    const std::wstring& codeFace, int theme, COLORREF accent) {
     // カラーかモノクロかは、印刷画面（プリンターの設定）に任せる。Windows 11 の新しい印刷画面は
-    // アプリが渡した色の設定を使わないため、モノクロを初期値にするのはやめた（ユーザー決定）
+    // アプリが渡した色の設定を使わないため、モノクロを初期値にするのはやめた
     PRINTPAGERANGE range = { 1, 1 };
     PRINTDLGEXW pd = { sizeof(pd) };
     pd.hwndOwner = owner;
