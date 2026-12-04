@@ -88,6 +88,7 @@ struct MainWindow {
     // 本文の選択操作
     bool selecting = false;
     int selBox = -1;   // 選択をこのコードブロックの中で始めた（左右の外へ出たら横に自動スクロール）
+    bool autoScrollOn = false;   // 自動スクロールのタイマーが動いている
     int pressLink = -1;
     POINT pressPt{};
     int zoomRemainder = 0;
@@ -1479,6 +1480,19 @@ void OnCommand(MainWindow* w, UINT id) {
 // ----------------------------------------------------------------------
 
 // 選択中のコードブロックの左右の外へどれだけ出ているか（その向きにもう動けなければ 0）
+// 自動スクロールのタイマー。マウスが動くたびに最初からやり直すと、
+// 動かしている間はずっと発火しないので、動いていないときだけ始める
+void StartAutoScroll(MainWindow* w, HWND hwnd) {
+    if (w->autoScrollOn) return;
+    SetTimer(hwnd, kAutoScrollTimer, 30, nullptr);
+    w->autoScrollOn = true;
+}
+
+void StopAutoScroll(MainWindow* w, HWND hwnd) {
+    KillTimer(hwnd, kAutoScrollTimer);
+    w->autoScrollOn = false;
+}
+
 int CodeAutoScrollDx(MainWindow* w, int x) {
     Document* d = w->Active();
     if (!d || !w->selecting || w->selBox < 0 || w->selBox >= (int)d->codeBoxes.size()) return 0;
@@ -1743,9 +1757,9 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             w->pressLink = -1;   // ドラッグしたらリンクは開かない
         UpdateCaretFromPoint(w, x, y);
         if (y < 0 || y > ViewHeight(w) || CodeAutoScrollDx(w, x) != 0)
-            SetTimer(hwnd, kAutoScrollTimer, 30, nullptr);
+            StartAutoScroll(w, hwnd);
         else
-            KillTimer(hwnd, kAutoScrollTimer);
+            StopAutoScroll(w, hwnd);
         return 0;
     }
 
@@ -1765,7 +1779,7 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int dy = pt.y < 0 ? pt.y : (pt.y > h ? pt.y - h : 0);
         int dx = CodeAutoScrollDx(w, pt.x);
         if (!w->selecting || (dy == 0 && dx == 0) || !d) {
-            KillTimer(hwnd, kAutoScrollTimer);
+            StopAutoScroll(w, hwnd);
             return 0;
         }
         // 外へ出た距離が大きいほど速く動かす
@@ -1795,7 +1809,7 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (!w->selecting) return 0;
         w->selecting = false;
         w->selBox = -1;
-        KillTimer(hwnd, kAutoScrollTimer);
+        StopAutoScroll(w, hwnd);
         ReleaseCapture();
         if (d && w->pressLink >= 0 && !d->HasSelection() &&
             w->pressLink < (int)d->links.size()) {
@@ -1810,7 +1824,7 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         w->selecting = false;
         w->selBox = -1;
         w->dragBox = -1;
-        KillTimer(hwnd, kAutoScrollTimer);
+        StopAutoScroll(w, hwnd);
         return 0;
 
     case WM_SETCURSOR:
