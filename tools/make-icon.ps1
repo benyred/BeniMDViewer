@@ -6,7 +6,7 @@ Add-Type -AssemblyName System.Drawing
 $root  = Split-Path -Parent $PSScriptRoot
 $out   = Join-Path $root 'res\mdview.ico'
 $sizes = 16, 20, 24, 32, 40, 48, 64, 256
-$color = [System.Drawing.Color]::FromArgb(255, 0xE5, 0x0B, 0x60)
+$color = [System.Drawing.Color]::FromArgb(255, 0x77, 0x77, 0x77)
 
 # icon.svg の図形
 $rects = @(
