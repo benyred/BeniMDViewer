@@ -17,9 +17,7 @@ It was made for reading the `.md` files that AI tools such as ChatGPT and Claude
 - **Select and copy**: select any text and copy it. Code blocks have a one-click copy button.
 - **No installer**: just unzip and run. Settings are saved next to the exe, so nothing is written elsewhere on your PC.
 
-| Find (German UI) | Dark theme and accent color | Settings menu |
-|---|---|---|
-| ![Find](docs/bmdv-ss2.png) | ![Dark theme](docs/bmdv-ss3.png) | ![Settings](docs/bmdv-ss4.png) |
+![Find, dark theme with accent color, and the Settings menu](docs/bmdv-ss6.png)
 
 ## Features
 
@@ -88,6 +86,8 @@ Please open an [issue](https://github.com/benyred/BeniMDViewer/issues). English 
 For anything else, please use the contact form at [beni-jake.com](https://beni-jake.com).
 
 ## Building from source
+
+Written in C++ using only the Win32 API (GDI, Direct2D). No external libraries. For this reason, it runs on Windows only.
 
 With Visual Studio ("Desktop development with C++") installed, run `build.bat`. It creates `build\BeniMDViewer.exe`.
 
