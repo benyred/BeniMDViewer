@@ -81,11 +81,20 @@ static int CumWidths(HDC hdc, const wchar_t* s, int n, int* dx) {
         // GetCharacterPlacement はその幅を返さないので、その文字だけ1文字ずつ測り直す
         std::vector<WORD> gi(n);
         if (GetGlyphIndicesW(hdc, s, n, gi.data(), GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR) {
-            for (int i = 0; i < n; ++i) {
-                if (gi[i] != 0xFFFF) continue;
-                if (s[i] >= 0xD800 && s[i] <= 0xDFFF) continue;
-                SIZE cs{};
-                if (GetTextExtentPoint32W(hdc, s + i, 1, &cs)) adv[i] = cs.cx;
+            // 連続する「書体にない文字」をひとまとまりで測る（タイ語の記号やアラビア語の字形は、
+            // 前後の文字とつながると幅が変わるので、1文字ずつ測ると大きく出てしまう）
+            for (int i = 0; i < n; ) {
+                if (gi[i] != 0xFFFF) { ++i; continue; }
+                int j = i;
+                while (j < n && gi[j] == 0xFFFF) ++j;
+                std::vector<int> rdx(j - i);
+                int fit = 0;
+                SIZE rs{};
+                if (GetTextExtentExPointW(hdc, s + i, j - i, INT_MAX, &fit, rdx.data(), &rs) && fit == j - i) {
+                    int prev = 0;
+                    for (int k = i; k < j; ++k) { adv[k] = rdx[k - i] - prev; prev = rdx[k - i]; }
+                }
+                i = j;
             }
         }
         int sum = 0;
