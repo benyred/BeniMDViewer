@@ -6,7 +6,7 @@ English | [日本語](README.ja.md)
 
 It was made for reading the `.md` files that AI tools such as ChatGPT and Claude produce. There is no editor, so it opens as soon as you double-click a file.
 
-![BeniMD Viewer](docs/bmdv-ss1.png)
+![BeniMD Viewer](docs/bmdv101-ss1.png)
 
 ## Highlights
 
@@ -17,7 +17,7 @@ It was made for reading the `.md` files that AI tools such as ChatGPT and Claude
 - **Select and copy**: select any text and copy it. Code blocks have a one-click copy button.
 - **No installer**: just unzip and run. Settings are saved next to the exe, so nothing is written elsewhere on your PC.
 
-![Find, dark theme with accent color, and the Settings menu](docs/bmdv-ss6.png)
+![Find, dark theme with accent color, and the Settings menu](docs/bmdv101-ss2.png)
 
 ## Features
 

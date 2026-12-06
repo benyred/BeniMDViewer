@@ -1699,7 +1699,7 @@ void OnCommand(MainWindow* w, UINT id) {
     case IDM_SET_RESET:    ResetSettings(w); break;
     case IDM_ABOUT: {
         // 使い方（ショートカットキー）は各メニューに書いてあるので、ここは名前とバージョンだけ
-        std::wstring text = std::wstring(kAppName) + L"\n" + T(S_ABOUT_VERSION) + L" 1.0.0\n\n" +
+        std::wstring text = std::wstring(kAppName) + L"\n" + T(S_ABOUT_VERSION) + L" 1.0.1\n\n" +
                             T(S_ABOUT_DESC);
         std::wstring title = StripMenuText(Tf(S_M_ABOUT, L"{app}", kAppName));
         MessageBoxW(w->hwnd, text.c_str(), title.c_str(), MB_OK | MB_ICONINFORMATION);

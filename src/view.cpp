@@ -77,6 +77,17 @@ static int CumWidths(HDC hdc, const wchar_t* s, int n, int* dx) {
     gr.lpDx = adv.data();
     gr.nGlyphs = (UINT)n;
     if (GetCharacterPlacementW(hdc, s, n, 0, &gr, 0) && gr.nGlyphs == (UINT)n) {
+        // 書体に無い文字（簡体字など）は、描くときに別の書体へ置き換えられて幅が変わる。
+        // GetCharacterPlacement はその幅を返さないので、その文字だけ1文字ずつ測り直す
+        std::vector<WORD> gi(n);
+        if (GetGlyphIndicesW(hdc, s, n, gi.data(), GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR) {
+            for (int i = 0; i < n; ++i) {
+                if (gi[i] != 0xFFFF) continue;
+                if (s[i] >= 0xD800 && s[i] <= 0xDFFF) continue;
+                SIZE cs{};
+                if (GetTextExtentPoint32W(hdc, s + i, 1, &cs)) adv[i] = cs.cx;
+            }
+        }
         int sum = 0;
         for (int i = 0; i < n; ++i) {
             sum += adv[i];
