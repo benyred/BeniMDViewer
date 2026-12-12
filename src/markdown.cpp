@@ -980,7 +980,7 @@ static bool StripHtmlBoxTags(std::wstring& content, std::vector<HtmlBox>* stack,
     return changed;
 }
 
-std::vector<Block> ParseMarkdown(const std::wstring& text) {
+std::vector<Block> ParseMarkdown(const std::wstring& text, std::vector<DetailsInfo>* detailsOut) {
     std::vector<Block> blocks;
     std::vector<std::wstring> lines = SplitLines(text);
 
@@ -1004,10 +1004,15 @@ std::vector<Block> ParseMarkdown(const std::wstring& text) {
     std::vector<HtmlBox> htmlStack;
     size_t alignedUpTo = 0;
     int lineAlign = 0;
+    // <details>：開いている <details> の番号を積む。寄せと同じく、1行前に作ったブロックへあとから付ける
+    std::vector<DetailsInfo> details;
+    std::vector<int> detStack;
+    int lineDet = -1;
     auto applyAlign = [&]() {
         for (size_t k = alignedUpTo; k < blocks.size(); ++k) {
             if (blocks[k].type == BlockType::Paragraph || blocks[k].type == BlockType::Heading)
                 blocks[k].align = lineAlign;
+            if (blocks[k].summary < 0) blocks[k].det = lineDet;
         }
         alignedUpTo = blocks.size();
     };
@@ -1021,6 +1026,62 @@ std::vector<Block> ParseMarkdown(const std::wstring& text) {
         std::wstring content = line.substr(lead);
         lineAlign = 0;
         for (const HtmlBox& hb : htmlStack) if (hb.align) lineAlign = hb.align;
+        lineDet = detStack.empty() ? -1 : detStack.back();
+
+        // <details> / <summary>…</summary> / </details>（行の頭に書かれたもの）
+        if (!inCode && !inComment && !inMath && col < 4 && !content.empty() && content[0] == L'<') {
+            bool used = false;
+            for (;;) {
+                std::wstring t = Trim(content);
+                bool closing;
+                std::wstring name, attrs;
+                size_t e = ReadTag(t, 0, &closing, &name, &attrs);
+                if (!e) break;
+                if (name == L"details" && closing) {
+                    if (!detStack.empty()) detStack.pop_back();
+                } else if (name == L"details" && details.size() < 10000) {
+                    DetailsInfo di;
+                    di.parent = detStack.empty() ? -1 : detStack.back();
+                    std::wstring low = attrs;
+                    for (wchar_t& ch : low) ch = (wchar_t)towlower(ch);
+                    di.open = low.find(L"open") != std::wstring::npos;
+                    // 見出しの行。<summary> がなければ GitHub と同じく "Details" と出す
+                    Block sb;
+                    sb.type = BlockType::Paragraph;
+                    sb.summary = (int)details.size();
+                    sb.det = di.parent;
+                    sb.align = lineAlign;
+                    InlineRun r;
+                    r.text = L"Details";
+                    sb.runs.push_back(r);
+                    applyAlign();
+                    blocks.push_back(std::move(sb));
+                    alignedUpTo = blocks.size();
+                    detStack.push_back((int)details.size());
+                    details.push_back(di);
+                } else if (name == L"summary" && !closing && !detStack.empty() &&
+                           !blocks.empty() && blocks.back().summary == detStack.back()) {
+                    // <summary>文字</summary>。閉じタグがなければ行の終わりまでを見出しにする
+                    std::wstring rest = t.substr(e);
+                    size_t lt = rest.find(L"</summary>");
+                    if (lt == std::wstring::npos) lt = rest.find(L"</SUMMARY>");
+                    std::wstring label = Trim(lt == std::wstring::npos ? rest : rest.substr(0, lt));
+                    if (!label.empty()) blocks.back().runs = ParseInline(label);
+                    content = lt == std::wstring::npos ? L"" : rest.substr(lt + 10);
+                    used = true;
+                    continue;
+                } else {
+                    break;
+                }
+                content = t.substr(e);
+                used = true;
+            }
+            if (used) {
+                lineDet = detStack.empty() ? -1 : detStack.back();
+                if (Trim(content).empty()) continue;
+                content = Trim(content);
+            }
+        }
 
         // <p> <div> <center> <h1>〜<h6> のタグ（行の頭の開きタグと、行の終わりの閉じタグ）
         if (!inCode && !inComment && !inMath && col < 4 && !content.empty() && content[0] == L'<') {
@@ -1237,6 +1298,7 @@ std::vector<Block> ParseMarkdown(const std::wstring& text) {
     }
 
     applyAlign();
+    if (detailsOut) *detailsOut = std::move(details);
 
     if (inCode) {   // 閉じられていないフェンス
         FinishMathFence(code);

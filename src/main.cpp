@@ -307,10 +307,18 @@ int FindHitTest(MainWindow* w, POINT pt) {
     return 0;
 }
 
-// 今の一致が見えるようにスクロールする
-void RevealFind(MainWindow* w) {
+// 今の一致が見えるようにスクロールする。
+// 今の一致が閉じた <details> の中なら、開いて組み直す（back なら、その中の最後の一致へ）
+void RevealFind(MainWindow* w, bool back = false) {
     Document* d = w->Active();
     if (!d) return;
+    for (int guard = 0; guard < 64; ++guard) {
+        int idx = d->findCur, oldN = (int)d->findMatches.size();
+        if (!d->OpenFindDetails()) break;
+        RefreshView(w);
+        if (back && d->findCur == idx)
+            d->findCur = std::min(idx + (int)d->findMatches.size() - oldN, (int)d->findMatches.size() - 1);
+    }
     HDC hdc = GetDC(w->view);
     int y = d->RevealFind(hdc, ViewHeight(w));
     ReleaseDC(w->view, hdc);
@@ -384,7 +392,7 @@ void StepFind(MainWindow* w, int dir) {
     Document* d = w->Active();
     if (!d || d->findMatches.empty()) return;
     d->StepFind(dir);
-    RevealFind(w);
+    RevealFind(w, dir < 0);
 }
 
 // 入力欄：Enter / Shift+Enter で次・前、Esc で閉じる、Ctrl+A で全選択
@@ -2064,6 +2072,15 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             w->pressLink < (int)d->links.size()) {
             std::wstring url = d->links[w->pressLink];
             w->pressLink = -1;
+            int det = Document::DetailsOfLink(url);
+            if (det >= 0) {   // <details> の見出し：開閉する
+                if (det < (int)d->details.size()) {
+                    d->SetDetailsOpen(det, !d->details[det].open);
+                    RefreshView(w);
+                    InvalidateRect(w->findBar, nullptr, FALSE);
+                }
+                return 0;
+            }
             OpenLink(w, url);
         }
         return 0;

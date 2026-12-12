@@ -361,7 +361,7 @@ bool Document::Load(const std::wstring& p) {
     path = p;
     size_t slash = p.find_last_of(L"\\/");
     title = (slash == std::wstring::npos) ? p : p.substr(slash + 1);
-    blocks = ParseMarkdown(text);
+    blocks = ParseMarkdown(text, &details);
     MakeHeadingIds(blocks, &headingIds);
     headingY.clear();
     mtime = GetMTime(p);
@@ -393,7 +393,11 @@ bool Document::ChangedOnDisk() const {
 
 bool Document::Reload() {
     int keep = scrollY;
+    std::vector<DetailsInfo> oldDetails = details;
     if (!Load(path)) return false;
+    // 開いていた <details> は、数が変わっていなければ開いたままにする
+    if (oldDetails.size() == details.size())
+        for (size_t k = 0; k < details.size(); ++k) details[k].open = oldDetails[k].open;
     scrollY = keep;   // スクロール位置はそのまま（はみ出しは呼び出し側で補正）
     return true;
 }
@@ -528,8 +532,9 @@ bool Document::EnsureLayout(HDC hdc, const Fonts& f, int width) {
     int oldHeight = contentHeight;
     Build(hdc, f, width);
     // 幅や文字サイズが変わっても、だいたい同じ場所を表示し続ける
-    if (oldHeight > 0 && contentHeight > 0)
+    if (oldHeight > 0 && contentHeight > 0 && !keepScroll_)
         scrollY = (int)((long long)scrollY * contentHeight / oldHeight);
+    keepScroll_ = false;
     layoutWidth_ = width;
     layoutGen_ = f.gen;
     hasSel = false;   // 行の組み方が変わると選択位置がずれるため解除
@@ -813,7 +818,14 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
         y += f.S(12);
     };
 
+    detLine.assign(details.size(), -1);
     for (const Block& b : blocks) {
+        // 閉じた <details> の中は組まない（見出しのページ内リンクは、閉じた所を指す）
+        if (b.det >= 0 && !DetailsShown(b.det)) {
+            if (b.type == BlockType::Heading) headingY.push_back(y);
+            continue;
+        }
+        if (b.summary >= 0 && b.summary < (int)detLine.size()) detLine[b.summary] = (int)lines.size();
         switch (b.type) {
         case BlockType::Blank:
             y += f.S(10);
@@ -1008,6 +1020,20 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
             quoteX = left + f.S(2);
             baseFlags |= IF_MUTED;
         }
+        // <details> の見出し：先頭に ▶（閉）/ ▼（開）を付け、行全体を開閉のリンクにする（仮の記号）
+        int detLink = -1;
+        if (b.summary >= 0 && b.summary < (int)details.size()) {
+            detLink = linkIndex(L"\x01" L"details:" + std::to_wstring(b.summary));
+            indent = left + f.S(22);
+            LayoutItem it;
+            it.text = details[b.summary].open ? L"▼" : L"▶";
+            it.font = f.normal;
+            it.flags = IF_PREFIX | IF_MUTED;
+            it.w = measure(f.normal, it.text);
+            it.x = left;
+            it.link = detLink;
+            cur.items.push_back(std::move(it));
+        }
         cur.quoteX = quoteX;
 
         int x = indent;
@@ -1187,7 +1213,7 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
             }
             unsigned flags = baseFlags | (r.code ? IF_CODE : 0) |
                              (r.link ? IF_LINK : 0) | (r.strike ? IF_STRIKE : 0);
-            int link = r.link ? linkIndex(r.url) : -1;
+            int link = r.link ? linkIndex(r.url) : detLink;
             int extra = r.code ? CodePad(t, true) + CodePad(t, false) : 0;
             const int padL = r.code ? CodePad(t, true) : 0;
             std::wstring text = t.text;
@@ -1929,8 +1955,68 @@ void Document::RunFind() {
         e.ch++;
         findMatches.push_back({ pos[a], e });
     }
+
+    // 閉じた <details> の中も探す。見つかれば、見出しの行の終わりに「中に一致あり」の印を置く
+    // （そこへ移ったときに開く）。いちばん外側の閉じた <details> ごとに1つ
+    bool addedHidden = false;
+    for (int dt = 0; dt < (int)details.size() && dt < (int)detLine.size(); ++dt) {
+        if (details[dt].open || detLine[dt] < 0) continue;   // 開いている／見出しも隠れている
+        std::wstring hidden;
+        for (const Block& b : blocks) {
+            bool inside = false;
+            for (int k = b.det; k >= 0; k = details[k].parent) if (k == dt) { inside = true; break; }
+            if (!inside) continue;
+            for (const InlineRun& r : b.runs) hidden += r.text + L" ";
+            for (const std::wstring& cl : b.codeLines) hidden += cl + L"\n";
+            for (const auto& row : b.rows)
+                for (const auto& cell : row)
+                    for (const InlineRun& r : cell) hidden += r.text + L" ";
+            hidden += L"\n";
+        }
+        if (hidden.empty()) continue;
+        CharLowerBuffW(&hidden[0], (DWORD)hidden.size());
+        if (hidden.find(q) == std::wstring::npos) continue;
+        const int li = detLine[dt];
+        const LayoutLine& ll = lines[li];
+        if (ll.items.empty()) continue;
+        TextPos p{ li, (int)ll.items.size() - 1, (int)ll.items.back().text.size() };
+        FindMatch m{ p, p, dt };
+        findMatches.push_back(m);
+        addedHidden = true;
+    }
+    if (addedHidden)
+        std::stable_sort(findMatches.begin(), findMatches.end(),
+                         [](const FindMatch& a, const FindMatch& b) { return a.s < b.s; });
+
     if (findMatches.empty()) findCur = -1;
     else findCur = std::min(std::max(findCur, 0), (int)findMatches.size() - 1);
+}
+
+bool Document::DetailsShown(int det) const {
+    for (int k = det; k >= 0 && k < (int)details.size(); k = details[k].parent)
+        if (!details[k].open) return false;
+    return true;
+}
+
+void Document::SetDetailsOpen(int det, bool open) {
+    if (det < 0 || det >= (int)details.size() || details[det].open == open) return;
+    details[det].open = open;
+    keepScroll_ = true;
+    InvalidateLayout();
+}
+
+int Document::DetailsOfLink(const std::wstring& url) {
+    const wchar_t* pre = L"\x01" L"details:";
+    if (url.compare(0, wcslen(pre), pre) != 0) return -1;
+    return _wtoi(url.c_str() + wcslen(pre));
+}
+
+bool Document::OpenFindDetails() {
+    if (findCur < 0 || findCur >= (int)findMatches.size()) return false;
+    int dt = findMatches[findCur].det;
+    if (dt < 0) return false;
+    SetDetailsOpen(dt, true);
+    return true;
 }
 
 void Document::SetFind(const std::wstring& query) {

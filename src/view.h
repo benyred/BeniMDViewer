@@ -132,6 +132,16 @@ public:
     std::vector<LayoutLine> lines;
     std::vector<CodeBox> codeBoxes;
     std::vector<DocImage> images;   // 文書に出てくる画像（同じ src は1つにまとめる）
+    std::vector<DetailsInfo> details;   // <details>（open は今開いているか）
+    std::vector<int> detLine;           // <details> の見出しの行（lines の添字。表示していなければ -1）
+    // <details> の中身が表示されているか（自分と外側がすべて開いている）
+    bool DetailsShown(int det) const;
+    // <details> を開く・閉じる。スクロール位置はそのままにして組み直す
+    void SetDetailsOpen(int det, bool open);
+    // 開閉用のリンク（links に入れる、URL ではない印）なら、その <details> の番号。違えば -1
+    static int DetailsOfLink(const std::wstring& url);
+    // 今の一致が閉じた <details> の中なら、それを開いて true（呼んだあと組み直す）
+    bool OpenFindDetails();
     int hoverBox = -1;     // マウスが乗っているコードブロック（コピーボタンを出す）
     int copiedBox = -1;     // 「コピーしました」を表示中のコードブロック
     int contentHeight = 0;
@@ -166,7 +176,8 @@ public:
     std::wstring SelectedText() const;
 
     // ---- 検索（Ctrl+F） ----
-    struct FindMatch { TextPos s, e; };   // e は最後の文字の次
+    // e は最後の文字の次。det >= 0 は閉じた <details> の中の一致（見出しの行の位置に置く）
+    struct FindMatch { TextPos s, e; int det = -1; };
     std::wstring findQuery;               // 空なら検索していない
     std::vector<FindMatch> findMatches;   // 文書の順に並ぶ
     int findCur = -1;                     // 今の一致（強く強調する）
@@ -189,6 +200,7 @@ private:
     int XOf(HDC hdc, const TextPos& p) const;
     int LineAtY(int docY) const;
     int layoutWidth_ = -1;
+    bool keepScroll_ = false;   // 次の組み直しでスクロール位置を比例で動かさない
     int layoutGen_ = -1;
     void Build(HDC hdc, const Fonts& f, int width);
     int ImageIndex(const std::wstring& src) const;      // images の添字（なければ -1）

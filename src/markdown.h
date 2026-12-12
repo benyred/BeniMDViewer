@@ -30,6 +30,8 @@ struct Block {
     int level = 0;                       // 見出しレベル (1-6)
     int indentLevel = 0;                 // リストの入れ子の深さ
     int align = 0;                       // <p align> などの寄せ（0 左 / 1 中央 / 2 右）
+    int det = -1;                        // 中にいる <details> の番号（いちばん内側。外なら -1）
+    int summary = -1;                    // <details> の見出し（<summary>）の行なら、その <details> の番号
     std::wstring marker;                 // 番号付きリストの "1." やタスクの ☐/☑
     std::wstring lang;                   // コードブロックの言語名
     std::vector<InlineRun> runs;         // インライン要素（コードブロック以外）
@@ -43,7 +45,13 @@ struct Block {
 // ファイルを UTF-16 文字列として読む（UTF-8 / BOM 付き / UTF-16 / Shift_JIS を判別）
 std::wstring ReadTextFile(const std::wstring& path, bool* ok);
 
-std::vector<Block> ParseMarkdown(const std::wstring& text);
+// <details> 1つ分
+struct DetailsInfo {
+    int parent = -1;     // 外側の <details> の番号（なければ -1）
+    bool open = false;   // <details open> なら最初から開いている
+};
+
+std::vector<Block> ParseMarkdown(const std::wstring& text, std::vector<DetailsInfo>* details = nullptr);
 std::vector<InlineRun> ParseInline(const std::wstring& line);
 // 数式（TeX）を読みやすい文字に置き換える（\alpha → α、x^2 → x² など）
 std::wstring TexToText(const std::wstring& tex);
