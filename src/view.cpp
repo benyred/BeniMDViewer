@@ -410,6 +410,7 @@ struct Tok {
     bool spaceBefore = false;
     // インラインコードを書体ごとに分けたとき、前後の余白を付ける端か
     bool codeHead = true, codeTail = true;
+    bool brk = false;   // <br> の改行（text は空）
 };
 
 // 1文字ずつ折り返してよい文字（かな・漢字・全角記号など）
@@ -429,6 +430,13 @@ std::vector<Tok> Tokenize(const std::vector<InlineRun>& runs) {
     std::vector<Tok> toks;
     bool pendingSpace = false;
     for (const InlineRun& r : runs) {
+        if (r.brk) {
+            Tok t{ L"", &r, false };
+            t.brk = true;
+            toks.push_back(std::move(t));
+            pendingSpace = false;
+            continue;
+        }
         if (r.image) {   // 画像は1つの塊（本文では独立した行、表の中では "[画像: …]" の文字）
             toks.push_back({ r.text, &r, pendingSpace });
             pendingSpace = false;
@@ -612,11 +620,15 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
         const int lineGap = f.S(6);
         const int subH = maxAsc + maxDesc + lineGap;
 
-        struct CellTok { std::wstring text; HFONT font; unsigned flags; int link; int extra; bool space; int padL; };
+        struct CellTok { std::wstring text; HFONT font; unsigned flags; int link; int extra; bool space; int padL; bool brk; };
         auto cellToks = [&](const std::vector<InlineRun>& runs, bool header) {
             std::vector<CellTok> out;
             for (const Tok& t : Tokenize(runs)) {
                 const InlineRun& r = *t.run;
+                if (t.brk) {
+                    out.push_back({ L"", f.normal, 0, -1, 0, false, 0, true });
+                    continue;
+                }
                 HFONT font = f.Get(header || r.bold, r.italic);
                 if (r.code) {
                     bool ja = std::any_of(t.text.begin(), t.text.end(), codeJa);
@@ -628,7 +640,7 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                                  (r.strike ? IF_STRIKE : 0);
                 out.push_back({ t.text, font, flags, r.link ? linkIndex(r.url) : -1,
                                 r.code ? CodePad(t, true) + CodePad(t, false) : 0, t.spaceBefore,
-                                r.code ? CodePad(t, true) : 0 });
+                                r.code ? CodePad(t, true) : 0, false });
             }
             return out;
         };
@@ -642,6 +654,12 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                 int total = 0;
                 bool first = true;
                 for (const CellTok& t : toks[r][c]) {
+                    if (t.brk) {   // <br> のところで行を分けて「1行で書いた幅」を測る
+                        colMax[c] = std::max(colMax[c], total);
+                        total = 0;
+                        first = true;
+                        continue;
+                    }
                     int w = measure(t.font, t.text) + t.extra;
                     colMin[c] = std::max(colMin[c], w);
                     total += w + ((t.space && !first) ? spaceW : 0);
@@ -733,6 +751,7 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                 auto newLine = [&]() { sub++; x = 0; lineHas = false; };
 
                 for (const CellTok& t : toks[r][c]) {
+                    if (t.brk) { newLine(); continue; }
                     std::wstring text = t.text;
                     bool space = t.space;
                     while (!text.empty()) {
@@ -1132,6 +1151,7 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
         for (const Tok& t : toks) {
             const InlineRun& r = *t.run;
             if (r.image) { placeImage(r); continue; }
+            if (t.brk) { finish(false); continue; }
             HFONT font = heading ? baseFont : f.Get(r.bold, r.italic);
             if (r.code) {
                 bool ja = std::any_of(t.text.begin(), t.text.end(), codeJa);

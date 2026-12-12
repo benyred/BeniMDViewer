@@ -454,6 +454,85 @@ std::vector<InlineRun> ParseInline(const std::wstring& s) {
     return ParseInlineDepth(s, 0);
 }
 
+// s[i] の '<' から始まる HTML のタグを読む。対応するタグなら out に中身を入れ、
+// 読み終えた次の位置を返す。対応しないタグや閉じタグがないときは 0（文字のまま出す）
+static size_t ParseHtmlTag(const std::wstring& s, size_t i, int depth, std::vector<InlineRun>* out) {
+    const size_t n = s.size();
+    size_t k = i + 1;
+    size_t nameStart = k;
+    while (k < n && k - nameStart < 10 && iswalnum(s[k]) && s[k] < 0x80) k++;
+    if (k == nameStart || k >= n) return 0;
+    std::wstring name = s.substr(nameStart, k - nameStart);
+    for (wchar_t& ch : name) ch = (wchar_t)towlower(ch);
+    if (s[k] != L'>' && s[k] != L' ' && s[k] != L'/' && s[k] != L'\t') return 0;
+    size_t gt = s.find(L'>', k);
+    if (gt == std::wstring::npos) return 0;
+
+    // <br> <br/> <br />：改行
+    if (name == L"br") {
+        InlineRun r;
+        r.brk = true;
+        out->push_back(std::move(r));
+        return gt + 1;
+    }
+
+    enum { K_BOLD, K_ITALIC, K_STRIKE, K_CODE, K_SUP, K_SUB, K_PLAIN };
+    static const struct { const wchar_t* name; int kind; } kTags[] = {
+        { L"b", K_BOLD }, { L"strong", K_BOLD },
+        { L"i", K_ITALIC }, { L"em", K_ITALIC },
+        { L"s", K_STRIKE }, { L"del", K_STRIKE }, { L"strike", K_STRIKE },
+        { L"code", K_CODE }, { L"kbd", K_CODE }, { L"samp", K_CODE },
+        { L"sup", K_SUP }, { L"sub", K_SUB },
+        // 飾りを出せないものは、タグを外して中身だけ出す
+        { L"u", K_PLAIN }, { L"ins", K_PLAIN }, { L"mark", K_PLAIN },
+        { L"span", K_PLAIN }, { L"small", K_PLAIN }, { L"big", K_PLAIN }, { L"font", K_PLAIN },
+    };
+    int kind = -1;
+    for (const auto& t : kTags) if (name == t.name) { kind = t.kind; break; }
+    if (kind < 0) return 0;
+
+    // 閉じタグ </name> を探す（大文字・小文字は区別しない）
+    size_t e = gt + 1, closeEnd = 0;
+    while ((e = s.find(L"</", e)) != std::wstring::npos) {
+        size_t p = e + 2;
+        if (p + name.size() <= n && _wcsnicmp(s.c_str() + p, name.c_str(), name.size()) == 0) {
+            p += name.size();
+            while (p < n && s[p] == L' ') p++;
+            if (p < n && s[p] == L'>') { closeEnd = p + 1; break; }
+        }
+        e += 2;
+    }
+    if (!closeEnd) return 0;
+    std::wstring inner = s.substr(gt + 1, e - gt - 1);
+
+    if (kind == K_CODE) {
+        InlineRun r;
+        r.text = inner;
+        r.code = true;
+        out->push_back(std::move(r));
+    } else if (kind == K_SUP || kind == K_SUB) {
+        // ² や ₂ にできる文字だけなら置き換え、できなければそのままの文字で出す
+        std::wstring t;
+        for (wchar_t ch : inner) {
+            wchar_t m = kind == K_SUP ? SupOf(ch) : SubOf(ch);
+            if (!m) { t.clear(); break; }
+            t += m;
+        }
+        if (!t.empty()) {
+            InlineRun r;
+            r.text = t;
+            out->push_back(std::move(r));
+        } else {
+            AppendStyled(*out, ParseInlineDepth(inner, depth + 1), 0, nullptr);
+        }
+    } else {
+        int st = kind == K_BOLD ? ST_BOLD : kind == K_ITALIC ? ST_ITALIC :
+                 kind == K_STRIKE ? ST_STRIKE : 0;
+        AppendStyled(*out, ParseInlineDepth(inner, depth + 1), st, nullptr);
+    }
+    return closeEnd;
+}
+
 static std::vector<InlineRun> ParseInlineDepth(const std::wstring& s, int depth) {
     std::vector<InlineRun> runs;
     if (depth > kMaxInlineDepth) {
@@ -624,6 +703,18 @@ static std::vector<InlineRun> ParseInlineDepth(const std::wstring& s, int depth)
                     i = cp + 1;
                     continue;
                 }
+            }
+        }
+
+        // HTML のタグ：<br> と、文字の飾りのタグだけ。知らないタグは文字のまま出す
+        if (c == L'<') {
+            std::vector<InlineRun> tagRuns;
+            size_t used = ParseHtmlTag(s, i, depth, &tagRuns);
+            if (used) {
+                flush();
+                for (auto& r : tagRuns) runs.push_back(std::move(r));
+                i = used;
+                continue;
             }
         }
 

@@ -14,6 +14,7 @@ struct InlineRun {
     bool code = false;
     bool strike = false;
     bool link = false;
+    bool brk = false;      // <br> の改行（text は空）
     std::wstring url;
     // 画像 ![alt](src)。text は表などで文字として出すときの "[画像: alt]"。
     // url は、リンクで囲まれていればそのリンク先、そうでなければ src と同じ
