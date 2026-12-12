@@ -1024,6 +1024,11 @@ std::vector<Block> ParseMarkdown(const std::wstring& text, std::vector<DetailsIn
         size_t col = 0;
         size_t lead = LeadingIndent(line, &col);
         std::wstring content = line.substr(lead);
+        // 閉じ忘れた <p> と <h1>〜<h6> は空行で終わりにする（GitHub と同じ）。<div> は </div> まで続く
+        if (!inCode && !inComment && !inMath && content.empty()) {
+            while (!htmlStack.empty() && (htmlStack.back().name == L"p" || htmlStack.back().heading))
+                htmlStack.pop_back();
+        }
         lineAlign = 0;
         for (const HtmlBox& hb : htmlStack) if (hb.align) lineAlign = hb.align;
         lineDet = detStack.empty() ? -1 : detStack.back();

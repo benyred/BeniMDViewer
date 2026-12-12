@@ -10,7 +10,7 @@ It was made for reading the `.md` files that AI tools such as ChatGPT and Claude
 
 ## Highlights
 
-- **Lightweight**: a single exe of about 430 KB. No Electron, so it starts fast and stays light even with many files open.
+- **Lightweight**: a single exe of about 460 KB. No Electron, so it starts fast and stays light even with many files open.
 - **Tabs**: every file after the first opens in a tab. Drag a tab out of the window to give it its own window, or drop it onto another window to move it there.
 - **No clutter**: files you open from Explorer are added as tabs to the window you used last.
 - **Auto reload**: when an open file changes on disk, the view updates by itself.
@@ -26,6 +26,7 @@ It was made for reading the `.md` files that AI tools such as ChatGPT and Claude
 - Syntax highlighting: Python, JavaScript / TypeScript, C / C++ / C# / Java, PHP, SQL, HTML, XML, CSS, JSON, YAML, PowerShell, Command Prompt (bat), bash, diff
 - Math (`$...$`, `$$...$$`): common symbols are shown as text (α, ∑, x² and so on). It does not typeset full equations.
 - Local images (PNG, JPEG, GIF, BMP and more)
+- Common HTML tags found in READMEs: `<br>`, `<b>` `<i>` `<kbd>` `<sup>` and similar, `<p align="center">` / `<div align>`, `<img width>`, `<a href>`, and collapsible `<details>` / `<summary>`. Other tags (such as `<table>` and CSS) are shown as text.
 - In-page links (jump from a table of contents to a heading)
 - Find, print, zoom
 - Themes (light / dark / follow Windows), fonts and accent color
