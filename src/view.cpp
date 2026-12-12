@@ -1014,6 +1014,20 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
         bool lineHas = false;
         const int spaceW = measure(f.normal, L" ");
 
+        // <p align="center"> などの寄せ：組み終えた行を、空いている幅の半分（右寄せは全部）だけずらす
+        auto alignLine = [&](LayoutLine& l) {
+            if (b.align == 0) return;
+            int r = indent;
+            if (l.kind == LineKind::Image) r = l.x1;
+            for (const LayoutItem& it : l.items)
+                if (!(it.flags & IF_PREFIX)) r = std::max(r, it.x + it.w);
+            const int room = right - r;
+            if (room <= 0) return;
+            const int dx = b.align == 1 ? room / 2 : room;
+            for (LayoutItem& it : l.items) it.x += dx;
+            if (l.kind == LineKind::Image) { l.x0 += dx; l.x1 += dx; }
+        };
+
         // 行を確定する。wrapped は「次の行が折り返しの続きか」
         auto finish = [&](bool wrapped) {
             int asc = 0, desc = 0;
@@ -1036,6 +1050,7 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                 it.dy = spacing / 2 + asc - m.asc;
             }
             y += cur.h;
+            alignLine(cur);
             lines.push_back(std::move(cur));
             cur = LayoutLine();
             cur.kind = LineKind::Text;
@@ -1068,6 +1083,16 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                 int w = std::max(1, MulDiv(f.S(im->w), f.basePx, 16));
                 int h = std::max(1, MulDiv(f.S(im->h), f.basePx, 16));
                 const int maxW = std::max(1, right - indent);
+                // <img width height> の指定。片方だけなら、もう片方は縦横の比を保つ
+                if (r.imgW > 0 || r.imgH > 0) {
+                    int sw = r.imgW > 0 ? (r.imgPct ? MulDiv(maxW, r.imgW, 100)
+                                                    : MulDiv(f.S(r.imgW), f.basePx, 16)) : 0;
+                    int sh = r.imgH > 0 ? MulDiv(f.S(r.imgH), f.basePx, 16) : 0;
+                    if (sw > 0 && sh <= 0) sh = MulDiv(sw, im->h, std::max(1, im->w));
+                    if (sh > 0 && sw <= 0) sw = MulDiv(sh, im->w, std::max(1, im->h));
+                    w = std::max(1, sw);
+                    h = std::max(1, sh);
+                }
                 if (w > maxW) { h = std::max(1, MulDiv(h, maxW, w)); w = maxW; }
                 ll.x1 = indent + w;
                 ll.h = h + 2 * vpad;
@@ -1139,6 +1164,7 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
                 it.dy = vpad;
             }
             y += ll.h;
+            alignLine(ll);
             lines.push_back(std::move(ll));
             cur = LayoutLine();
             cur.kind = LineKind::Text;

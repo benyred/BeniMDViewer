@@ -456,6 +456,31 @@ std::vector<InlineRun> ParseInline(const std::wstring& s) {
 
 // s[i] の '<' から始まる HTML のタグを読む。対応するタグなら out に中身を入れ、
 // 読み終えた次の位置を返す。対応しないタグや閉じタグがないときは 0（文字のまま出す）
+// タグの属性の値を読む（name="v" / name='v' / name=v）。なければ false
+static bool GetHtmlAttr(const std::wstring& attrs, const wchar_t* name, std::wstring* value) {
+    const size_t len = wcslen(name);
+    for (size_t p = 0; p + len <= attrs.size(); ++p) {
+        if (_wcsnicmp(attrs.c_str() + p, name, len) != 0) continue;
+        if (p > 0 && !iswspace(attrs[p - 1])) continue;     // data-src の src などは別の属性
+        size_t q = p + len;
+        while (q < attrs.size() && iswspace(attrs[q])) q++;
+        if (q >= attrs.size() || attrs[q] != L'=') continue;
+        q++;
+        while (q < attrs.size() && iswspace(attrs[q])) q++;
+        if (q < attrs.size() && (attrs[q] == L'"' || attrs[q] == L'\'')) {
+            size_t e = attrs.find(attrs[q], q + 1);
+            if (e == std::wstring::npos) e = attrs.size();
+            *value = attrs.substr(q + 1, e - q - 1);
+        } else {
+            size_t e = q;
+            while (e < attrs.size() && !iswspace(attrs[e]) && attrs[e] != L'/') e++;
+            *value = attrs.substr(q, e - q);
+        }
+        return true;
+    }
+    return false;
+}
+
 static size_t ParseHtmlTag(const std::wstring& s, size_t i, int depth, std::vector<InlineRun>* out) {
     const size_t n = s.size();
     size_t k = i + 1;
@@ -476,7 +501,33 @@ static size_t ParseHtmlTag(const std::wstring& s, size_t i, int depth, std::vect
         return gt + 1;
     }
 
-    enum { K_BOLD, K_ITALIC, K_STRIKE, K_CODE, K_SUP, K_SUB, K_PLAIN };
+    const std::wstring attrs = s.substr(k, gt - k);
+
+    // <img src="..." alt="..." width="300">：![alt](src) と同じ画像にする。大きさの指定も使う
+    if (name == L"img") {
+        std::wstring src, alt, w, h;
+        if (!GetHtmlAttr(attrs, L"src", &src) || Trim(src).empty()) return 0;
+        src = Trim(src);
+        GetHtmlAttr(attrs, L"alt", &alt);
+        InlineRun r;
+        r.text = L"[" + std::wstring(T(S_IMAGE)) + L": " + (alt.empty() ? src : alt) + L"]";
+        r.link = true;
+        r.url = src;
+        r.image = true;
+        r.src = src;
+        r.alt = alt;
+        if (GetHtmlAttr(attrs, L"width", &w)) {
+            r.imgW = std::max(0, _wtoi(w.c_str()));
+            r.imgPct = w.find(L'%') != std::wstring::npos;
+            if (r.imgPct) r.imgW = std::min(r.imgW, 100);
+        }
+        if (GetHtmlAttr(attrs, L"height", &h) && h.find(L'%') == std::wstring::npos)
+            r.imgH = std::max(0, _wtoi(h.c_str()));
+        out->push_back(std::move(r));
+        return gt + 1;
+    }
+
+    enum { K_BOLD, K_ITALIC, K_STRIKE, K_CODE, K_SUP, K_SUB, K_PLAIN, K_LINK };
     static const struct { const wchar_t* name; int kind; } kTags[] = {
         { L"b", K_BOLD }, { L"strong", K_BOLD },
         { L"i", K_ITALIC }, { L"em", K_ITALIC },
@@ -485,6 +536,7 @@ static size_t ParseHtmlTag(const std::wstring& s, size_t i, int depth, std::vect
         { L"sup", K_SUP }, { L"sub", K_SUB },
         // 飾りを出せないものは、タグを外して中身だけ出す
         { L"u", K_PLAIN }, { L"ins", K_PLAIN }, { L"mark", K_PLAIN },
+        { L"a", K_LINK },
         { L"span", K_PLAIN }, { L"small", K_PLAIN }, { L"big", K_PLAIN }, { L"font", K_PLAIN },
     };
     int kind = -1;
@@ -522,6 +574,15 @@ static size_t ParseHtmlTag(const std::wstring& s, size_t i, int depth, std::vect
             InlineRun r;
             r.text = t;
             out->push_back(std::move(r));
+        } else {
+            AppendStyled(*out, ParseInlineDepth(inner, depth + 1), 0, nullptr);
+        }
+    } else if (kind == K_LINK) {
+        // <a href="...">：[文字](url) と同じリンク。href がなければ中身だけ出す
+        std::wstring href;
+        if (GetHtmlAttr(attrs, L"href", &href) && !Trim(href).empty()) {
+            href = Trim(href);
+            AppendStyled(*out, ParseInlineDepth(inner, depth + 1), 0, &href);
         } else {
             AppendStyled(*out, ParseInlineDepth(inner, depth + 1), 0, nullptr);
         }
@@ -820,6 +881,105 @@ static void FinishMathFence(Block& code) {
     }
 }
 
+// <p align="center"> などで開いた箱
+struct HtmlBox {
+    std::wstring name;   // p / div / center / h1〜h6
+    int align = 0;       // 0 指定なし / 1 中央 / 2 右（left は 0 と同じ）
+    int heading = 0;     // h1〜h6 なら 1〜6
+};
+
+// タグ名が箱のタグ（p div center h1〜h6）か
+static bool IsHtmlBoxName(const std::wstring& name, int* heading) {
+    *heading = 0;
+    if (name == L"p" || name == L"div" || name == L"center") return true;
+    if (name.size() == 2 && name[0] == L'h' && name[1] >= L'1' && name[1] <= L'6') {
+        *heading = name[1] - L'0';
+        return true;
+    }
+    return false;
+}
+
+// s[i] の '<' から始まるタグを読む。名前（小文字）と属性の部分を返し、次の位置を返す（0 は読めない）
+static size_t ReadTag(const std::wstring& s, size_t i, bool* closing, std::wstring* name, std::wstring* attrs) {
+    const size_t n = s.size();
+    if (i >= n || s[i] != L'<') return 0;
+    size_t k = i + 1;
+    *closing = k < n && s[k] == L'/';
+    if (*closing) k++;
+    size_t a = k;
+    while (k < n && k - a < 10 && s[k] < 0x80 && iswalnum(s[k])) k++;
+    if (k == a || k >= n) return 0;
+    if (s[k] != L'>' && s[k] != L' ' && s[k] != L'\t' && s[k] != L'/') return 0;
+    size_t gt = s.find(L'>', k);
+    if (gt == std::wstring::npos) return 0;
+    *name = s.substr(a, k - a);
+    for (wchar_t& ch : *name) ch = (wchar_t)towlower(ch);
+    *attrs = s.substr(k, gt - k);
+    return gt + 1;
+}
+
+// align="center" / align=right などを読む
+static int ReadAlignAttr(const std::wstring& attrs) {
+    std::wstring a = attrs;
+    for (wchar_t& ch : a) ch = (wchar_t)towlower(ch);
+    size_t p = a.find(L"align");
+    if (p == std::wstring::npos) return 0;
+    p += 5;
+    while (p < a.size() && (a[p] == L' ' || a[p] == L'=' || a[p] == L'"' || a[p] == L'\'')) p++;
+    if (a.compare(p, 6, L"center") == 0 || a.compare(p, 6, L"middle") == 0) return 1;
+    if (a.compare(p, 5, L"right") == 0) return 2;
+    return 0;
+}
+
+// 行の頭の開きタグ（<p align="center"> など）を外して箱を積み、行の終わりの閉じタグ（</p> など）を外す。
+// 閉じタグで外れる箱の数を *closes に返す（積んだ箱から取り除くのは呼び出し側）。
+// 箱のタグを1つでも外したら true
+static bool StripHtmlBoxTags(std::wstring& content, std::vector<HtmlBox>* stack, int* closes) {
+    bool changed = false;
+    *closes = 0;
+    // 頭の開きタグ・閉じタグ
+    for (;;) {
+        std::wstring s = Trim(content);
+        bool closing;
+        std::wstring name, attrs;
+        size_t e = ReadTag(s, 0, &closing, &name, &attrs);
+        int h;
+        if (!e || !IsHtmlBoxName(name, &h)) break;
+        if (closing) {
+            // 行の頭の閉じタグ（</div> だけの行など）。そのあとの文字は箱の外なので、すぐに外す
+            for (int k = (int)stack->size() - 1; k >= 0; --k) {
+                if ((*stack)[k].name == name) { stack->resize(k); break; }
+            }
+        } else if (stack->size() < 64) {
+            HtmlBox hb;
+            hb.name = name;
+            hb.align = name == L"center" ? 1 : ReadAlignAttr(attrs);
+            hb.heading = h;
+            stack->push_back(hb);
+        }
+        content = s.substr(e);
+        changed = true;
+    }
+    // 終わりの閉じタグ（<p align="center">文章</p> の </p>）
+    for (;;) {
+        std::wstring s = Trim(content);
+        if (s.empty() || s.back() != L'>') break;
+        size_t lt = s.rfind(L"</");
+        if (lt == std::wstring::npos) break;
+        bool closing;
+        std::wstring name, attrs;
+        size_t e = ReadTag(s, lt, &closing, &name, &attrs);
+        int h;
+        if (e != s.size() || !closing || !IsHtmlBoxName(name, &h)) break;
+        for (int k = (int)stack->size() - 1 - *closes; k >= 0; --k) {
+            if ((*stack)[k].name == name) { *closes = (int)stack->size() - k; break; }
+        }
+        content = s.substr(0, lt);
+        changed = true;
+    }
+    return changed;
+}
+
 std::vector<Block> ParseMarkdown(const std::wstring& text) {
     std::vector<Block> blocks;
     std::vector<std::wstring> lines = SplitLines(text);
@@ -839,12 +999,50 @@ std::vector<Block> ParseMarkdown(const std::wstring& text) {
         }
     };
 
+    // <p align="center"> や <div align="right"> の中にいる間は、その寄せを段落と見出しに付ける。
+    // 1行前に作ったブロックへ、その行の時点の寄せをあとから付ける（途中の continue が多いため）
+    std::vector<HtmlBox> htmlStack;
+    size_t alignedUpTo = 0;
+    int lineAlign = 0;
+    auto applyAlign = [&]() {
+        for (size_t k = alignedUpTo; k < blocks.size(); ++k) {
+            if (blocks[k].type == BlockType::Paragraph || blocks[k].type == BlockType::Heading)
+                blocks[k].align = lineAlign;
+        }
+        alignedUpTo = blocks.size();
+    };
+
     for (size_t li = 0; li < lines.size(); ++li) {
+        applyAlign();
         const std::wstring& raw = lines[li];
         std::wstring line = TrimRight(raw);
         size_t col = 0;
         size_t lead = LeadingIndent(line, &col);
         std::wstring content = line.substr(lead);
+        lineAlign = 0;
+        for (const HtmlBox& hb : htmlStack) if (hb.align) lineAlign = hb.align;
+
+        // <p> <div> <center> <h1>〜<h6> のタグ（行の頭の開きタグと、行の終わりの閉じタグ）
+        if (!inCode && !inComment && !inMath && col < 4 && !content.empty() && content[0] == L'<') {
+            int closes = 0;
+            if (StripHtmlBoxTags(content, &htmlStack, &closes)) {
+                lineAlign = 0;
+                int hLevel = 0;
+                for (const HtmlBox& hb : htmlStack) {
+                    if (hb.align) lineAlign = hb.align;
+                    if (hb.heading) hLevel = hb.heading;
+                }
+                // 閉じタグで外れた箱の寄せと見出しは、この行にはまだ効かせる
+                for (int k = 0; k < closes; ++k) {
+                    const HtmlBox& hb = htmlStack[htmlStack.size() - 1 - k];
+                    if (hb.align) lineAlign = hb.align;
+                    if (hb.heading) hLevel = hb.heading;
+                }
+                htmlStack.resize(htmlStack.size() - closes);
+                if (Trim(content).empty()) continue;
+                if (hLevel) content = std::wstring(hLevel, L'#') + L" " + Trim(content);
+            }
+        }
 
         // フェンス付きコードブロックの中
         if (inCode) {
@@ -1037,6 +1235,8 @@ std::vector<Block> ParseMarkdown(const std::wstring& text) {
         b.runs = ParseInline(content);
         blocks.push_back(std::move(b));
     }
+
+    applyAlign();
 
     if (inCode) {   // 閉じられていないフェンス
         FinishMathFence(code);

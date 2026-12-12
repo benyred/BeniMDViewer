@@ -20,12 +20,16 @@ struct InlineRun {
     // url は、リンクで囲まれていればそのリンク先、そうでなければ src と同じ
     bool image = false;
     std::wstring src, alt;
+    // <img width height> で指定された大きさ（0 は指定なし）。imgPct なら imgW は本文の幅の %
+    int imgW = 0, imgH = 0;
+    bool imgPct = false;
 };
 
 struct Block {
     BlockType type = BlockType::Paragraph;
     int level = 0;                       // 見出しレベル (1-6)
     int indentLevel = 0;                 // リストの入れ子の深さ
+    int align = 0;                       // <p align> などの寄せ（0 左 / 1 中央 / 2 右）
     std::wstring marker;                 // 番号付きリストの "1." やタスクの ☐/☑
     std::wstring lang;                   // コードブロックの言語名
     std::vector<InlineRun> runs;         // インライン要素（コードブロック以外）
