@@ -170,6 +170,8 @@ void ApplyColors(int mode, COLORREF accent) {
         c.selBg = FromHsl({ a.h, a.s * 0.55, 0.30 });
     }
     c.findCur    = c.selBg;      // 今の一致の塗り（選択と同じ）
+    c.detBorder     = c.link;    // <details> の枠：閉じているときは基準の色、開いたら薄く
+    c.detOpenBorder = c.selBg;
     c.findAccent = c.link;       // 検索欄の枠（入力中）と「見つかりません」
     // コードのキーワードと HTML のタグ名は基準の色（ダークでは明るくした色）
     c.syn[SC_KEYWORD] = c.link;

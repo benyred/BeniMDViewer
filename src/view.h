@@ -44,7 +44,8 @@ enum class LineKind { Text, Code, CodePad, HRule, ThinRule, TableRow, Image };
 enum ItemFlags : unsigned {
     IF_CODE = 1, IF_LINK = 2, IF_STRIKE = 4, IF_MUTED = 8, IF_PREFIX = 16,
     IF_TASK = 32,      // タスクのチェックボックス（文字は描かず図形で描く。text はコピー用）
-    IF_CHECKED = 64    // チェック済み
+    IF_CHECKED = 64,   // チェック済み（<details> の印なら開いている）
+    IF_DETAILS = 128   // <details> の開閉の印（文字は描かずアイコンを描く）
 };
 
 struct LayoutItem {
@@ -134,6 +135,8 @@ public:
     std::vector<DocImage> images;   // 文書に出てくる画像（同じ src は1つにまとめる）
     std::vector<DetailsInfo> details;   // <details>（open は今開いているか）
     std::vector<int> detLine;           // <details> の見出しの行（lines の添字。表示していなければ -1）
+    struct DetBox { int det = -1; int x0 = 0, x1 = 0, y0 = 0, y1 = 0; bool open = false; };
+    std::vector<DetBox> detBoxes;       // <details> の枠（文書座標。外側から順）
     // <details> の中身が表示されているか（自分と外側がすべて開いている）
     bool DetailsShown(int det) const;
     // <details> を開く・閉じる。スクロール位置はそのままにして組み直す

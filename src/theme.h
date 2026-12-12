@@ -21,6 +21,7 @@ struct Colors {
     COLORREF findBorder, findCur;  // 検索の候補の枠・今の一致の塗り
     COLORREF tableHead, tableHeadText, tableHeadSel, tableEven;
     COLORREF taskBorder, taskFill;
+    COLORREF detBorder, detOpenBorder;   // <details> の枠（閉じているとき・開いているとき）
     COLORREF syn[SC_COUNT];        // コードの色分け（syntax.h の SynClass の順。syn[0] は使わず text）
 
     // ---- タブ列・検索欄・ツールチップ（main.cpp）----

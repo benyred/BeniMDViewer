@@ -22,8 +22,11 @@ enum SvgIcon {
     kIconChecked,      // タスクのチェックボックス（チェックあり）
     kIconImage,        // 画像の枠のアイコン
     kIconSearch,       // 検索欄の虫眼鏡
+    kIconDetails,      // <details> の開閉（下向き。開いたときは上下逆さに描く）
     kIconCount
 };
 // SVG の中で色を書いていない部分（黒）を fill で、"#ccc" の部分を gray で塗って、
 // (x, y) から一辺 size の正方形に描く。描けなかったら false（呼び出し側で GDI で描く）
-bool DrawSvgIcon(HDC hdc, SvgIcon icon, int x, int y, int size, COLORREF fill, COLORREF gray);
+// flipV なら上下逆さに描く
+bool DrawSvgIcon(HDC hdc, SvgIcon icon, int x, int y, int size, COLORREF fill, COLORREF gray,
+                 bool flipV = false);

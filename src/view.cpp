@@ -819,13 +819,49 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
     };
 
     detLine.assign(details.size(), -1);
+    detBoxes.clear();
+    // <details> の枠：見出しの行から中身の終わりまでを囲み、中は左右を detInset ずつ狭める
+    const int baseLeft = left, baseRight = right;
+    const int detInset = f.S(18);
+    std::vector<int> boxStack;   // 開いている枠（detBoxes の添字。外側から順）
+    auto closeBox = [&]() {
+        y += f.S(8);
+        detBoxes[boxStack.back()].y1 = y;
+        boxStack.pop_back();
+        y += f.S(12);
+        gap = true;
+    };
     for (const Block& b : blocks) {
         // 閉じた <details> の中は組まない（見出しのページ内リンクは、閉じた所を指す）
         if (b.det >= 0 && !DetailsShown(b.det)) {
             if (b.type == BlockType::Heading) headingY.push_back(y);
             continue;
         }
-        if (b.summary >= 0 && b.summary < (int)detLine.size()) detLine[b.summary] = (int)lines.size();
+        // このブロックが入る枠（外側から順）。見出しの行は自分の枠にも入る
+        std::vector<int> chain;
+        for (int k = b.summary >= 0 ? b.summary : b.det; k >= 0 && k < (int)details.size();
+             k = details[k].parent)
+            chain.insert(chain.begin(), k);
+        // 抜けた枠を閉じる
+        while (!boxStack.empty() &&
+               std::find(chain.begin(), chain.end(), detBoxes[boxStack.back()].det) == chain.end())
+            closeBox();
+        if (b.summary >= 0 && b.summary < (int)detLine.size()) {
+            const int depth = (int)chain.size() - 1;
+            Document::DetBox db;
+            db.det = b.summary;
+            db.x0 = baseLeft + depth * detInset;
+            db.x1 = baseRight - depth * detInset;
+            if (!lines.empty()) y += f.S(4);
+            db.y0 = y;
+            db.open = details[b.summary].open;
+            boxStack.push_back((int)detBoxes.size());
+            detBoxes.push_back(db);
+            y += f.S(6);
+            detLine[b.summary] = (int)lines.size();
+        }
+        left = baseLeft + (int)chain.size() * detInset;
+        right = std::max(left + f.S(40), baseRight - (int)chain.size() * detInset);
         switch (b.type) {
         case BlockType::Blank:
             y += f.S(10);
@@ -1020,16 +1056,17 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
             quoteX = left + f.S(2);
             baseFlags |= IF_MUTED;
         }
-        // <details> の見出し：先頭に ▶（閉）/ ▼（開）を付け、行全体を開閉のリンクにする（仮の記号）
+        // <details> の見出し：先頭に開閉のアイコン（details.svg）を置き、行全体を開閉のリンクにする
         int detLink = -1;
         if (b.summary >= 0 && b.summary < (int)details.size()) {
             detLink = linkIndex(L"\x01" L"details:" + std::to_wstring(b.summary));
-            indent = left + f.S(22);
+            const int iconN = MulDiv(f.S(26), f.basePx, 16);
+            indent = left + iconN + f.S(14);
+            spacing = std::max(spacing, iconN - fm(f.normal).h + f.S(10));
             LayoutItem it;
-            it.text = details[b.summary].open ? L"▼" : L"▶";
             it.font = f.normal;
-            it.flags = IF_PREFIX | IF_MUTED;
-            it.w = measure(f.normal, it.text);
+            it.flags = IF_PREFIX | IF_DETAILS | (details[b.summary].open ? IF_CHECKED : 0);
+            it.w = iconN;
             it.x = left;
             it.link = detLink;
             cur.items.push_back(std::move(it));
@@ -1280,6 +1317,10 @@ void Document::Build(HDC hdc, const Fonts& f, int width) {
         }
     }
 
+    while (!boxStack.empty()) closeBox();
+    left = baseLeft;
+    right = baseRight;
+
     contentHeight = y + f.S(48);
     SelectObject(hdc, oldFont);
 }
@@ -1429,6 +1470,18 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
         [](const LayoutLine& l, int sy) { return l.y + l.h < sy; });
 
     const int thin = std::max(1, f.S(1));
+
+    // <details> の枠（外側から順に描く。中は背景の色で抜く）
+    const int detBw = std::max(1, (int)std::lround(f.dpi * 1.5 / 96));
+    for (const DetBox& db : detBoxes) {
+        int t = db.y0 - scrollY, bt = db.y1 - scrollY;
+        if (bt < 0 || t > height) continue;
+        RECT o = { db.x0, t, db.x1, bt };
+        AaRoundRect(hdc, o, (float)f.S(6), db.open ? g_col.detOpenBorder : g_col.detBorder);
+        RECT in = { o.left + detBw, o.top + detBw, o.right - detBw, o.bottom - detBw };
+        AaRoundRect(hdc, in, (float)std::max(1, f.S(6) - detBw), g_col.bg);
+    }
+
     const bool sel = HasSelection();
     TextPos selS = std::min(selAnchor, selCaret);
     TextPos selE = std::max(selAnchor, selCaret);
@@ -1576,6 +1629,19 @@ void Document::Paint(HDC hdc, const Fonts& f, int width, int height) const {
                 continue;
             }
 
+            if (item.flags & IF_DETAILS) {
+                // 開閉のアイコン。文字の高さの中央にそろえる。開いているときは上下逆さ
+                const bool open = (item.flags & IF_CHECKED) != 0;
+                const int iy = ty + (item.h - item.w) / 2;
+                if (!DrawSvgIcon(hdc, kIconDetails, item.x, iy, item.w, g_col.link, g_col.taskBorder, open)) {
+                    // 描けないときは三角（閉じていれば下向き、開いていれば上向き）
+                    const int n = item.w, cx = item.x + n / 2, cy = iy + n / 2, a = n / 4;
+                    const int d = open ? -1 : 1;
+                    POINT tri[3] = { { cx - a, cy - d * a / 2 }, { cx + a, cy - d * a / 2 }, { cx, cy + d * a / 2 } };
+                    AaPolygon(hdc, tri, 3, g_col.link);
+                }
+                continue;
+            }
             if (item.flags & IF_TASK) {
                 // 文字の高さの中央にそろえる
                 DrawTaskBox(hdc, item.x, ty + (item.h - item.w) / 2, item.w,

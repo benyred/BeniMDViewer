@@ -14,6 +14,7 @@
 104 RCDATA "icons/checked.svg"
 105 RCDATA "icons/image.svg"
 106 RCDATA "icons/search.svg"
+107 RCDATA "icons/details.svg"
 
 // exe の情報（エクスプローラーの「プロパティ」→「詳細」に出る）
 VS_VERSION_INFO VERSIONINFO

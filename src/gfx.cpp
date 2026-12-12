@@ -204,7 +204,8 @@ void AaEllipse(HDC hdc, RECT r, COLORREF c) {
     SelectObject(hdc, op);
 }
 
-bool DrawSvgIcon(HDC hdc, SvgIcon icon, int x, int y, int size, COLORREF fill, COLORREF gray) {
+bool DrawSvgIcon(HDC hdc, SvgIcon icon, int x, int y, int size, COLORREF fill, COLORREF gray,
+                 bool flipV) {
     if (size <= 0 || !Ensure()) return false;
     ID2D1SvgDocument* doc = LoadSvg(icon, fill, gray);
     if (!doc) return false;
@@ -212,7 +213,10 @@ bool DrawSvgIcon(HDC hdc, SvgIcon icon, int x, int y, int size, COLORREF fill, C
     if (!Begin(hdc, r)) return false;
     g_rt->SetTransform(D2D1::Matrix3x2F::Identity());   // SVG は (0,0)〜size に描く（BindDC した範囲の左上が原点）
     doc->SetViewportSize(D2D1::SizeF((float)size, (float)size));   // viewBox 32x32 を一辺 size に合わせる
+    if (flipV)
+        g_rt->SetTransform(D2D1::Matrix3x2F::Scale(1.0f, -1.0f, D2D1::Point2F(0, size / 2.0f)));
     g_svgDc->DrawSvgDocument(doc);
+    g_rt->SetTransform(D2D1::Matrix3x2F::Identity());
     End();
     return true;
 }
