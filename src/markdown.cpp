@@ -379,7 +379,19 @@ std::wstring TexConvert(const std::wstring& s, size_t& i, bool oneArg) {
             } else {
                 bool found = false;
                 for (const TexSym& sym : kTexSyms) {
-                    if (name == sym.name) { out += sym.text; found = true; break; }
+                    if (name == sym.name) {
+                        // 囲む記号は中身にくっつける（\lVert x - y \rVert → ‖x - y‖）。
+                        // ほかの記号のまわりの空白は、書かれたとおり残す（a \times b → a × b）
+                        const bool closing = name == L"rVert" || name == L"rangle" || name == L"rceil" ||
+                                             name == L"rfloor" || name == L"rvert";
+                        const bool opening = name == L"lVert" || name == L"langle" || name == L"lceil" ||
+                                             name == L"lfloor" || name == L"lvert";
+                        if (closing) while (!out.empty() && out.back() == L' ') out.pop_back();
+                        out += sym.text;
+                        if (opening) while (i < n && s[i] == L' ') i++;
+                        found = true;
+                        break;
+                    }
                 }
                 if (!found) {
                     // 知らない命令は、直後の {...} も含めて元の書き方のまま残す
