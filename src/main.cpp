@@ -48,8 +48,9 @@ enum : UINT {
     IDM_THEME_LIGHT, IDM_THEME_DARK, IDM_THEME_SYSTEM,   // ThemeMode の順に並べる
     IDM_LANG_SYSTEM, IDM_LANG_FIRST,                      // IDM_LANG_FIRST + Lang（kLangCount 個）
     IDM_LANG_LAST = IDM_LANG_FIRST + kLangCount - 1,
-    IDM_PRINT,
+    IDM_PRINT, IDM_RECENT_CLEAR, IDM_SET_RESTORE, IDM_CHECK_UPDATE,
     IDM_TAB_FIRST = 200,   // Alt+1 ～ Alt+9
+    IDM_RECENT_FIRST = 300,   // 最近使ったファイル（IDM_RECENT_FIRST + 番号、kMaxRecent 個）
 };
 
 // 配色は theme.h の g_col
@@ -120,6 +121,8 @@ std::vector<MainWindow*> g_windows;
 MainWindow* g_lastActive = nullptr;     // 最後にアクティブだったウィンドウ
 std::vector<std::wstring> g_pendingOpen; // 別プロセスから受け取って、まだ開いていないパス
 std::vector<std::wstring> g_closed;     // 閉じたタブ（Ctrl+Shift+T 用）
+std::vector<std::wstring> g_recent;     // 最近使ったファイル（新しい順。settings.ini の [Recent]）
+bool g_sessionSaved = false;            // 終了するときに開いていたファイルを保存したか（二重に書かない）
 Settings g_settings;   // settings.ini の内容（fontPx がふだんの文字の大きさ）
 
 MainWindow* CreateMainWindow();
@@ -1193,6 +1196,20 @@ void BringToFront(MainWindow* w) {
     SetForegroundWindow(w->hwnd);
 }
 
+// 最近使ったファイルの先頭に入れる（同じファイルは前のほうを消す）。保存できなくても黙って続ける
+void AddRecent(const std::wstring& path) {
+    for (size_t i = 0; i < g_recent.size(); ++i) {
+        if (SamePath(g_recent[i], path)) {
+            if (i == 0) return;   // すでに先頭なら書き込みもしない
+            g_recent.erase(g_recent.begin() + i);
+            break;
+        }
+    }
+    g_recent.insert(g_recent.begin(), path);
+    if ((int)g_recent.size() > kMaxRecent) g_recent.resize(kMaxRecent);
+    SaveRecent(g_recent);
+}
+
 bool OpenFileIn(MainWindow* w, const std::wstring& raw) {
     std::wstring path = FullPath(raw);
 
@@ -1202,6 +1219,7 @@ bool OpenFileIn(MainWindow* w, const std::wstring& raw) {
     if (FindOpen(path, &ow, &oi)) {
         ActivateTab(ow, oi);
         if (ow != w) BringToFront(ow);
+        AddRecent(path);
         return true;
     }
 
@@ -1213,7 +1231,81 @@ bool OpenFileIn(MainWindow* w, const std::wstring& raw) {
     }
     w->tabs.push_back(std::move(doc));
     ActivateTab(w, (int)w->tabs.size() - 1);
+    AddRecent(path);
     return true;
+}
+
+// 最近使ったファイルのメニューの中身を作り直す（開くたびに WM_INITMENUPOPUP から呼ぶ）。
+// いちばん下は必ず「一覧を消去」にする（それでこのメニューだと見分ける）
+void FillRecentMenu(HMENU m) {
+    while (GetMenuItemCount(m) > 0) DeleteMenu(m, 0, MF_BYPOSITION);
+    for (int i = 0; i < (int)g_recent.size(); ++i) {
+        std::wstring label;   // 番号は付けない（Sublime と同じく場所だけ）
+        for (wchar_t c : g_recent[i]) {
+            if (c == L'&') label += L'&';   // & はそのまま見せる
+            label += c;
+        }
+        AppendMenuW(m, MF_STRING, IDM_RECENT_FIRST + i, label.c_str());
+    }
+    if (g_recent.empty()) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, T(S_M_RECENT_EMPTY));
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING | (g_recent.empty() ? MF_GRAYED : 0), IDM_RECENT_CLEAR,
+                T(S_M_RECENT_CLEAR));
+}
+
+// 終了するときに開いていたファイルを保存する（「前回のファイルを開き直す」がオンのときだけ）。
+// 前に出ていたのは、最後に使ったウィンドウの前に出ていたタブ
+void SaveSessionFrom(const std::vector<MainWindow*>& wins) {
+    if (g_sessionSaved || !g_settings.restoreTabs) return;
+    g_sessionSaved = true;
+    std::vector<std::wstring> list;
+    int active = 0;
+    for (MainWindow* x : wins) {
+        if (x == g_lastActive && x->active >= 0) active = (int)list.size() + x->active;
+        for (auto& d : x->tabs) list.push_back(d->path);
+    }
+    SaveSession(list, active);
+}
+
+// 起動したときに、前回開いていたファイルを開き直す。消えたファイルは黙って飛ばす。
+// 最近使ったファイルの順は変えない
+void RestoreSession(MainWindow* w) {
+    if (!g_settings.restoreTabs) return;
+    std::vector<std::wstring> list;
+    int active = 0;
+    LoadSession(&list, &active);
+    if (list.empty()) return;
+    std::vector<std::wstring> recent = g_recent;
+    for (const std::wstring& p : list)
+        if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) OpenFileIn(w, p);
+    if (g_recent != recent) {
+        g_recent = recent;
+        SaveRecent(g_recent);
+    }
+    // 消えたファイルを飛ばした分だけ番号がずれるので、場所で探す
+    if (active >= 0 && active < (int)list.size()) {
+        for (int i = 0; i < (int)w->tabs.size(); ++i) {
+            if (SamePath(w->tabs[i]->path, FullPath(list[active]))) {
+                ActivateTab(w, i);
+                break;
+            }
+        }
+    }
+}
+
+void OpenRecent(MainWindow* w, int i) {
+    if (i < 0 || i >= (int)g_recent.size()) return;
+    std::wstring p = g_recent[i];
+    if (!OpenFileIn(w, p)) {
+        // 開けなかった（消された・移された）ものは一覧から外す
+        for (size_t k = 0; k < g_recent.size(); ++k) {
+            if (SamePath(g_recent[k], p)) {
+                g_recent.erase(g_recent.begin() + k);
+                break;
+            }
+        }
+        SaveRecent(g_recent);
+    }
 }
 
 void OpenDialog(MainWindow* w) {
@@ -1467,11 +1559,34 @@ void ChooseCodeFont(MainWindow* w) {
 }
 
 // 「デフォルトに戻す」：設定をすべて最初の状態にする（タブごとの拡大はそのまま）
+// ふつうのウィンドウの大きさ。横 960、縦 820（96 DPI での px）。
+// 縦は画面の作業領域の 9 割まで（ノートパソコンで上下いっぱいにならないように）。横も画面に収める
+void DefaultWindowSize(UINT dpi, const RECT& work, int* cw, int* ch) {
+    *cw = MulDiv(960, dpi, 96);
+    *ch = MulDiv(820, dpi, 96);
+    if (work.right > work.left && work.bottom > work.top) {
+        *cw = std::min(*cw, (int)(work.right - work.left));
+        *ch = std::min(*ch, (int)(work.bottom - work.top) * 9 / 10);
+    }
+}
+
+// ウィンドウをふつうの大きさに戻す（「デフォルトに戻す」）。最大化していたら元に戻してから。位置はそのまま
+void ResetWindowSize(MainWindow* w) {
+    if (IsZoomed(w->hwnd) || IsIconic(w->hwnd)) ShowWindow(w->hwnd, SW_RESTORE);
+    int cw = 0, ch = 0;
+    MONITORINFO mi = { sizeof(mi) };
+    RECT work = {};
+    if (GetMonitorInfoW(MonitorFromWindow(w->hwnd, MONITOR_DEFAULTTONEAREST), &mi)) work = mi.rcWork;
+    DefaultWindowSize(GetDpiForWindow(w->hwnd), work, &cw, &ch);
+    SetWindowPos(w->hwnd, nullptr, 0, 0, cw, ch, SWP_NOMOVE | SWP_NOZORDER);
+}
+
 void ResetSettings(MainWindow* w) {
     int r = MessageBoxW(w->hwnd, T(S_RESET_CONFIRM), kAppName,
                         MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2);
     if (r != IDOK) return;
-    g_settings = Settings();
+    g_settings = Settings();   // ウィンドウの大きさも含めて、全部最初の状態に戻す
+    for (MainWindow* x : g_windows) ResetWindowSize(x);
     ApplySettingsToAll();
     SaveSettingsOrWarn(w->hwnd);
 }
@@ -1577,6 +1692,9 @@ HMENU BuildMenu() {
 
     HMENU file = CreatePopupMenu();
     AppendMenuW(file, MF_STRING, IDM_OPEN, T(S_M_OPEN));
+    HMENU recent = CreatePopupMenu();   // 中身は WM_INITMENUPOPUP で作る
+    AppendMenuW(recent, MF_STRING, IDM_RECENT_CLEAR, T(S_M_RECENT_CLEAR));
+    AppendMenuW(file, MF_POPUP, (UINT_PTR)recent, T(S_M_RECENT));
     AppendMenuW(file, MF_STRING, IDM_NEW_WINDOW, T(S_M_NEW_WINDOW));
     AppendMenuW(file, MF_STRING, IDM_RELOAD, T(S_M_RELOAD));
     AppendMenuW(file, MF_STRING, IDM_REOPEN_TAB, T(S_M_REOPEN_TAB));
@@ -1623,11 +1741,13 @@ HMENU BuildMenu() {
     for (int i = 0; i < kLangCount; ++i)   // 言語の名前は、その言語自身の書き方
         AppendMenuW(lang, MF_STRING, IDM_LANG_FIRST + i, LanguageName(i));
     AppendMenuW(set, MF_POPUP, (UINT_PTR)lang, T(S_M_LANGUAGE));
+    AppendMenuW(set, MF_STRING, IDM_SET_RESTORE, T(S_M_RESTORE_TABS));   // 印は WM_INITMENUPOPUP で付ける
     AppendMenuW(set, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(set, MF_STRING, IDM_SET_RESET, T(S_M_RESET));
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)set, T(S_M_SETTINGS));
 
     HMENU help = CreatePopupMenu();
+    AppendMenuW(help, MF_STRING, IDM_CHECK_UPDATE, T(S_M_CHECK_UPDATE));
     AppendMenuW(help, MF_STRING, IDM_ABOUT, Tf(S_M_ABOUT, L"{app}", kAppName).c_str());
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)help, T(S_M_HELP));
     return bar;
@@ -1677,6 +1797,7 @@ void OnCommand(MainWindow* w, UINT id) {
     case IDM_CLOSE_WINDOW: DestroyWindow(w->hwnd); break;
     case IDM_EXIT: {
         std::vector<MainWindow*> all = g_windows;
+        SaveSessionFrom(all);
         for (MainWindow* x : all) DestroyWindow(x->hwnd);
         break;
     }
@@ -1705,6 +1826,20 @@ void OnCommand(MainWindow* w, UINT id) {
     case IDM_THEME_SYSTEM: SetTheme(w, (int)(id - IDM_THEME_LIGHT)); break;
     case IDM_LANG_SYSTEM:  SetLang(w, kLangSystem); break;
     case IDM_SET_RESET:    ResetSettings(w); break;
+    case IDM_CHECK_UPDATE:
+        // アプリ自身は通信しない。リリースのページをブラウザで開くだけ
+        ShellExecuteW(w->hwnd, L"open", L"https://github.com/benyred/BeniMDViewer/releases",
+                      nullptr, nullptr, SW_SHOWNORMAL);
+        break;
+    case IDM_SET_RESTORE:
+        g_settings.restoreTabs = !g_settings.restoreTabs;
+        if (!g_settings.restoreTabs) SaveSession({}, 0);   // オフにしたら残っている一覧も消す
+        SaveSettingsOrWarn(w->hwnd);
+        break;
+    case IDM_RECENT_CLEAR:
+        g_recent.clear();
+        SaveRecent(g_recent);
+        break;
     case IDM_ABOUT: {
         // 使い方（ショートカットキー）は各メニューに書いてあるので、ここは名前とバージョンだけ
         std::wstring text = std::wstring(kAppName) + L"\n" + T(S_ABOUT_VERSION) + L" 1.1.0\n\n" +
@@ -1716,6 +1851,10 @@ void OnCommand(MainWindow* w, UINT id) {
     default:
         if (id >= IDM_LANG_FIRST && id <= IDM_LANG_LAST) {
             SetLang(w, (int)(id - IDM_LANG_FIRST));
+            break;
+        }
+        if (id >= IDM_RECENT_FIRST && id < IDM_RECENT_FIRST + kMaxRecent) {
+            OpenRecent(w, (int)(id - IDM_RECENT_FIRST));
             break;
         }
         if (id >= IDM_TAB_FIRST && id < IDM_TAB_FIRST + 9 && n > 0) {
@@ -2210,7 +2349,13 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND:
         return 1;
 
-    case WM_INITMENUPOPUP:
+    case WM_INITMENUPOPUP: {
+        HMENU m = (HMENU)wp;
+        int count = GetMenuItemCount(m);
+        if (count > 0 && GetMenuItemID(m, count - 1) == IDM_RECENT_CLEAR) {
+            FillRecentMenu(m);
+            return 0;
+        }
         // テーマのサブメニューなら、選んでいるものに丸印を付ける（他のメニューでは何も起きない）
         CheckMenuRadioItem((HMENU)wp, IDM_THEME_LIGHT, IDM_THEME_SYSTEM,
                            IDM_THEME_LIGHT + g_settings.theme, MF_BYCOMMAND);
@@ -2218,7 +2363,9 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                            g_settings.language == kLangSystem ? IDM_LANG_SYSTEM
                                                               : IDM_LANG_FIRST + g_settings.language,
                            MF_BYCOMMAND);
+        CheckMenuItem(m, IDM_SET_RESTORE, MF_BYCOMMAND | (g_settings.restoreTabs ? MF_CHECKED : MF_UNCHECKED));
         return 0;
+    }
 
     case WM_SETTINGCHANGE:
         // Windows のライト / ダークが切り替わった（「Windows に合わせる」のときだけ追う）
@@ -2469,8 +2616,30 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
 
+    case WM_ENDSESSION:
+        // Windows の終了・サインアウト。ウィンドウは閉じられずにプロセスが終わるので、ここで保存する
+        if (wp) SaveSessionFrom(g_windows);
+        return 0;
+
     case WM_DESTROY: {
         if (g_tipOwner == w) HideTip(w);
+        if (g_windows.size() == 1 && g_windows[0] == w) SaveSessionFrom(g_windows);   // 最後のウィンドウ
+        // 閉じたウィンドウのタブも Ctrl+Shift+T で戻せるようにする（後ろのタブから戻る）
+        for (auto& d : w->tabs) g_closed.push_back(d->path);
+        {
+            // 大きさを覚える。最大化・最小化していても、ふつうの状態の大きさを使う
+            WINDOWPLACEMENT wpl = { sizeof(wpl) };
+            UINT wdpi = GetDpiForWindow(hwnd);
+            if (GetWindowPlacement(hwnd, &wpl) && wdpi) {
+                const RECT& r = wpl.rcNormalPosition;
+                int sw = MulDiv(r.right - r.left, 96, wdpi), sh = MulDiv(r.bottom - r.top, 96, wdpi);
+                if (sw != g_settings.winW || sh != g_settings.winH) {
+                    g_settings.winW = sw;
+                    g_settings.winH = sh;
+                    SaveWindowSize(sw, sh);
+                }
+            }
+        }
         g_windows.erase(std::remove(g_windows.begin(), g_windows.end(), w), g_windows.end());
         if (g_lastActive == w) g_lastActive = g_windows.empty() ? nullptr : g_windows.back();
         if (g_windows.empty()) PostQuitMessage(0);
@@ -2488,9 +2657,24 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 MainWindow* CreateMainWindow() {
     auto* w = new MainWindow;
     UINT dpi = GetDpiForSystem();
+    // 大きさは最後に閉じたウィンドウに合わせる（位置は Windows に任せる。最大化は覚えない）。
+    // 覚えていなければふつうの大きさ。画面より大きければ画面の作業領域に収める
+    RECT work = {};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    int cw = 0, ch = 0;
+    if (g_settings.winW && g_settings.winH) {
+        cw = MulDiv(g_settings.winW, dpi, 96);
+        ch = MulDiv(g_settings.winH, dpi, 96);
+        if (work.right > work.left) {
+            cw = std::min(cw, (int)(work.right - work.left));
+            ch = std::min(ch, (int)(work.bottom - work.top));
+        }
+    } else {
+        DefaultWindowSize(dpi, work, &cw, &ch);
+    }
     HWND h = CreateWindowExW(WS_EX_ACCEPTFILES, kMainClass, kAppName,
                              WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                             CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(960, dpi, 96), MulDiv(820, dpi, 96),
+                             CW_USEDEFAULT, CW_USEDEFAULT, cw, ch,
                              nullptr, BuildMenu(), g_inst, w);
     return h ? w : nullptr;
 }
@@ -2548,6 +2732,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
 
     // settings.ini を読む（無ければ初期値のまま。ファイルは何か変えたときに作る）
     LoadSettings(&g_settings);
+    LoadRecent(&g_recent);
     g_settings.fontPx = std::min(std::max(g_settings.fontPx, kMinFontPx), kMaxFontPx);
     ApplyColors(g_settings.theme, g_settings.accent);
     if (g_col.dark) ApplyMenuTheme();
@@ -2602,6 +2787,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     ShowWindow(w->hwnd, nCmdShow);
     UpdateWindow(w->hwnd);
 
+    RestoreSession(w);   // ダブルクリックしたファイルは、前回のタブのあとに足して前に出す
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     for (int i = 1; argv && i < argc; ++i) OpenFileIn(w, argv[i]);
