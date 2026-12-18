@@ -10,7 +10,7 @@ It was made for reading the `.md` files that AI tools such as ChatGPT and Claude
 
 ## Highlights
 
-- **Lightweight**: a single exe of about 460 KB. No Electron, so it starts fast and stays light even with many files open.
+- **Lightweight**: a single exe of about 460 KB. No Electron, so it starts fast and stays light even with many files open. Light enough to keep open next to VS Code, Unity, Unreal Engine or Blender.
 - **Tabs**: every file after the first opens in a tab. Drag a tab out of the window to give it its own window, or drop it onto another window to move it there.
 - **No clutter**: files you open from Explorer are added as tabs to the window you used last.
 - **Auto reload**: when an open file changes on disk, the view updates by itself.
