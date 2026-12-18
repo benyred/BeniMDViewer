@@ -6,7 +6,7 @@ English | [日本語](README.ja.md)
 
 It was made for reading the `.md` files that AI tools such as ChatGPT and Claude produce. There is no editor, so it opens as soon as you double-click a file.
 
-![BeniMD Viewer in light and dark themes, with Find](docs/bmdv110-ss1.png)
+![BeniMD Viewer in light and dark themes, with Find and the accent color setting](docs/bmdv120-ss1.png)
 
 ## Highlights
 
@@ -17,7 +17,7 @@ It was made for reading the `.md` files that AI tools such as ChatGPT and Claude
 - **Select and copy**: select any text and copy it. Code blocks have a one-click copy button.
 - **No installer**: just unzip and run. Settings are saved next to the exe, so nothing is written elsewhere on your PC.
 
-![Menus, language and accent color settings, and collapsible details with math](docs/bmdv110-ss2.png)
+![Open Recent, the Settings menu with Reopen Files from Last Session, and collapsible details with math](docs/bmdv120-ss2.png)
 
 ## Features
 
@@ -29,6 +29,7 @@ It was made for reading the `.md` files that AI tools such as ChatGPT and Claude
 - Common HTML tags found in READMEs: `<br>`, `<b>` `<i>` `<kbd>` `<sup>` and similar, `<p align="center">` / `<div align>`, `<img width>`, `<a href>`, and collapsible `<details>` / `<summary>`. Other tags (such as `<table>` and CSS) are shown as text.
 - In-page links (jump from a table of contents to a heading)
 - Find, print, zoom
+- Recent files, and reopening the files from your last session (off by default). The window size is remembered.
 - Themes (light / dark / follow Windows), fonts and accent color
 - Languages: 日本語, English, Français, Deutsch, Italiano, 简体中文, Español
 - Encodings: UTF-8, UTF-16 and Shift_JIS are detected automatically
