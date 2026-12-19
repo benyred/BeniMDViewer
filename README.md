@@ -2,37 +2,40 @@
 
 English | [日本語](README.ja.md)
 
-**A lightweight Markdown viewer for Windows that opens instantly and keeps your files organized in tabs.**
+### Behaves like the '90s. Looks like today.
+**A portable, offline Markdown viewer for Windows: fast, lightweight and tabbed.**
 
-It was made for reading the `.md` files that AI tools such as ChatGPT and Claude produce. There is no editor, so it opens as soon as you double-click a file.
+It was made for reading the `.md` files that AI tools such as ChatGPT and Claude produce. There is no editor. It does one thing, showing files, so a double-click opens the file you want right away.
 
 ![BeniMD Viewer in light and dark themes, with Find and the accent color setting](docs/bmdv120-ss1.png)
 
 ## Highlights
 
-- **Lightweight**: a single exe of about 460 KB. No Electron, so it starts fast and stays light even with many files open. Light enough to keep open next to VS Code, Unity, Unreal Engine or Blender.
-- **Tabs**: every file after the first opens in a tab. Drag a tab out of the window to give it its own window, or drop it onto another window to move it there.
-- **No clutter**: files you open from Explorer are added as tabs to the window you used last.
-- **Auto reload**: when an open file changes on disk, the view updates by itself.
-- **Select and copy**: select any text and copy it. Code blocks have a one-click copy button.
-- **No installer**: just unzip and run. Settings are saved next to the exe, so nothing is written elsewhere on your PC.
+- **Lightning & Feather**: a single exe of about 460 KB. No Electron or WebView2, so it starts fast and stays light even with lots of files open.<br>Keep it open next to VS Code, Unity, Unreal Engine or Blender while your AI agent works, and it won't steal their resources.
+- **Good manners**: nothing runs in the background. Minimized windows and hidden tabs do nothing; only the tab on screen checks whether its file has changed. Close it and nothing is left behind.
+- **Over the shoulder**: when an open file is rewritten, the view updates by itself. Whether you or an AI tool such as Claude Code is doing the writing, you can read along as it happens.
+- **Sharp dresser**: the UI combines a polished custom design, drawn with Direct2D from SVG embedded in the exe, with lightweight native Windows dialogs from Common Controls 6. It stays crisp on high-DPI displays. Light and dark themes, and an accent color of your choice.
+- **Tidy by nature**: every file after the first opens in a tab. Files you open from Explorer are added as tabs to the window you used last, so windows don't pile up. Drag a tab out to give it its own window, or onto another window to move it there.
+- **Keeps to itself**: no network access, so it works offline too (clicking a web link in a file opens your browser). Safe to use with internal documents.
+- **Travels light**: just unzip and run. Settings are saved in `settings.ini` next to the exe, so nothing else on your PC is touched. It even fits on a floppy disk, and yes, it runs from one.
 
 ![Open Recent, the Settings menu with Reopen Files from Last Session, and collapsible details with math](docs/bmdv120-ss2.png)
 
 ## Features
 
 - Headings, bold, italic, strikethrough, links, quotes, bullet and numbered lists, task lists (☐ / ☑)
-- Tables (with column alignment)
+- Tables (with column alignment). Copy a table and paste it straight into Excel, and it lands in separate cells
+- Copying selected text, and one-click copy for code blocks
 - Syntax highlighting: Python, JavaScript / TypeScript, C / C++ / C# / Java, PHP, SQL, HTML, XML, CSS, JSON, YAML, PowerShell, Command Prompt (bat), bash, diff
 - Math (`$...$`, `$$...$$`): common symbols are shown as text (α, ∑, x² and so on). It does not typeset full equations.
 - Local images (PNG, JPEG, GIF, BMP and more)
 - Common HTML tags found in READMEs: `<br>`, `<b>` `<i>` `<kbd>` `<sup>` and similar, `<p align="center">` / `<div align>`, `<img width>`, `<a href>`, and collapsible `<details>` / `<summary>`. Other tags (such as `<table>` and CSS) are shown as text.
 - In-page links (jump from a table of contents to a heading)
 - Find, print, zoom
-- Recent files, and reopening the files from your last session (off by default). The window size is remembered.
-- Themes (light / dark / follow Windows), fonts and accent color
+- Recent files, and reopening the files from your last session (off by default)
+- Themes (light / dark / follow Windows), fonts, accent color, and remembering the window size
 - Languages: 日本語, English, Français, Deutsch, Italiano, 简体中文, Español
-- Encodings: UTF-8, UTF-16 and Shift_JIS are detected automatically
+- Encodings: UTF-8, UTF-16 and Shift_JIS are detected automatically, so text never comes out garbled
 
 ## Requirements
 
