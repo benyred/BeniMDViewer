@@ -79,23 +79,38 @@ static int CumWidths(HDC hdc, const wchar_t* s, int n, int* dx) {
     if (GetCharacterPlacementW(hdc, s, n, 0, &gr, 0) && gr.nGlyphs == (UINT)n) {
         // 書体に無い文字（簡体字など）は、描くときに別の書体へ置き換えられて幅が変わる。
         // GetCharacterPlacement はその幅を返さないので、その文字だけ1文字ずつ測り直す
-        std::vector<WORD> gi(n);
-        if (GetGlyphIndicesW(hdc, s, n, gi.data(), GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR) {
-            // 連続する「書体にない文字」をひとまとまりで測る（タイ語の記号やアラビア語の字形は、
-            // 前後の文字とつながると幅が変わるので、1文字ずつ測ると大きく出てしまう）
-            for (int i = 0; i < n; ) {
-                if (gi[i] != 0xFFFF) { ++i; continue; }
-                int j = i;
-                while (j < n && gi[j] == 0xFFFF) ++j;
-                std::vector<int> rdx(j - i);
-                int fit = 0;
-                SIZE rs{};
-                if (GetTextExtentExPointW(hdc, s + i, j - i, INT_MAX, &fit, rdx.data(), &rs) && fit == j - i) {
-                    int prev = 0;
-                    for (int k = i; k < j; ++k) { adv[k] = rdx[k - i] - prev; prev = rdx[k - i]; }
-                }
-                i = j;
+        // また書体によっては（VL Pゴシックの簡体字など）、書体にあると答える漢字でも幅 0 が返るので、
+        // 幅 0 の CJK の文字も測り直す（é のアクセントのように組み合わせる記号があると、
+        // 幅が文字とずれて返るので、記号と組み合わさらない CJK の文字だけにする）
+        std::vector<WORD> gi(n, 0);
+        if (GetGlyphIndicesW(hdc, s, n, gi.data(), GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR)
+            std::fill(gi.begin(), gi.end(), (WORD)0);
+        // 組み合わせる記号（結合の濁点や異体字セレクタなど）が1つでもあれば、幅が文字とずれるので、
+        // 幅 0 の文字の測り直しはしない
+        std::vector<WORD> ct(n, 0);
+        GetStringTypeW(CT_CTYPE3, s, n, ct.data());
+        bool combining = false;
+        for (int i = 0; i < n && !combining; ++i)
+            combining = (ct[i] & C3_NONSPACING) || (s[i] >= 0xFE00 && s[i] <= 0xFE0F) ||
+                        s[i] == 0x200C || s[i] == 0x200D;
+        auto redo = [&](int k) {
+            if (gi[k] == 0xFFFF) return true;
+            return !combining && adv[k] == 0 && NeedsJaFont(s[k]);
+        };
+        // 連続する測り直す文字をひとまとまりで測る（タイ語の記号やアラビア語の字形は、
+        // 前後の文字とつながると幅が変わるので、1文字ずつ測ると大きく出てしまう）
+        for (int i = 0; i < n; ) {
+            if (!redo(i)) { ++i; continue; }
+            int j = i;
+            while (j < n && redo(j)) ++j;
+            std::vector<int> rdx(j - i);
+            int fit = 0;
+            SIZE rs{};
+            if (GetTextExtentExPointW(hdc, s + i, j - i, INT_MAX, &fit, rdx.data(), &rs) && fit == j - i) {
+                int prev = 0;
+                for (int k = i; k < j; ++k) { adv[k] = rdx[k - i] - prev; prev = rdx[k - i]; }
             }
+            i = j;
         }
         int sum = 0;
         for (int i = 0; i < n; ++i) {
