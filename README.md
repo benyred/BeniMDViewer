@@ -19,7 +19,7 @@ It was made for reading the `.md` files that AI tools such as ChatGPT and Claude
 - **Sharp dresser**: the UI combines a polished custom design, drawn with Direct2D from SVG embedded in the exe, with lightweight native Windows dialogs from Common Controls 6. It stays crisp on high-DPI displays. Light and dark themes, and an accent color of your choice.
 - **Tidy by nature**: every file after the first opens in a tab. Files you open from Explorer are added as tabs to the window you used last, so windows don't pile up. Drag a tab out to give it its own window, or onto another window to move it there.
 - **Keeps to itself**: no network access, so it works offline too (clicking a web link in a file opens your browser). Safe to use with internal documents.
-- **Travels light**: just unzip and run. Settings are saved in `settings.ini` next to the exe, so nothing else on your PC is touched. It even fits on a floppy disk, and yes, it runs from one.
+- **Travels light**: just unzip and run. Settings are saved in `settings.ini` next to the exe, so nothing else on your PC is touched. Fits on a 1.44 MB floppy. Runs from one, too.
 
 <br>
 
