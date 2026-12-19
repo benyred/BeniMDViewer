@@ -11,7 +11,7 @@ It was made for reading the `.md` files that AI tools such as ChatGPT and Claude
 
 ## Highlights
 
-- **Lightning & Feather**: a single exe of about 460 KB. No Electron or WebView2, so it starts fast and stays light even with lots of files open.<br>Keep it open next to VS Code, Unity, Unreal Engine or Blender while your AI agent works, and it won't steal their resources.
+- **Light on its feet**: a single exe of about 460 KB. No Electron or WebView2, so it starts fast and stays light even with lots of files open.<br>Keep it open next to VS Code, Unity, Unreal Engine or Blender while your AI agent works, and it won't steal their resources.
 - **Good manners**: nothing runs in the background. Minimized windows and hidden tabs do nothing; only the tab on screen checks whether its file has changed. Close it and nothing is left behind.
 - **Over the shoulder**: when an open file is rewritten, the view updates by itself. Whether you or an AI tool such as Claude Code is doing the writing, you can read along as it happens.
 - **Sharp dresser**: the UI combines a polished custom design, drawn with Direct2D from SVG embedded in the exe, with lightweight native Windows dialogs from Common Controls 6. It stays crisp on high-DPI displays. Light and dark themes, and an accent color of your choice.
