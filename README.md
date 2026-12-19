@@ -8,6 +8,7 @@ English | [日本語](README.ja.md)
 It was made for reading the `.md` files that AI tools such as ChatGPT and Claude produce. There is no editor. It does one thing, showing files, so a double-click opens the file you want right away.
 
 <br>
+
 ![BeniMD Viewer in light and dark themes, with Find and the accent color setting](docs/bmdv120-ss1.png)
 
 ## Highlights
@@ -21,6 +22,7 @@ It was made for reading the `.md` files that AI tools such as ChatGPT and Claude
 - **Travels light**: just unzip and run. Settings are saved in `settings.ini` next to the exe, so nothing else on your PC is touched. It even fits on a floppy disk, and yes, it runs from one.
 
 <br>
+
 ![Open Recent, the Settings menu with Reopen Files from Last Session, and collapsible details with math](docs/bmdv120-ss2.png)
 
 ## Features
