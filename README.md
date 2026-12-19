@@ -15,7 +15,7 @@ It was made for reading the `.md` files that AI tools such as ChatGPT and Claude
 
 - **Light on its feet**: a single exe of about 460 KB. No Electron or WebView2, so it starts fast and stays light even with lots of files open.<br>Keep it open next to VS Code, Unity, Unreal Engine or Blender while your AI agent works, and it won't steal their resources.
 - **Good manners**: nothing runs in the background. Minimized windows and hidden tabs do nothing; only the tab on screen checks whether its file has changed. Close it and nothing is left behind.
-- **Up to the minute**: when an open file is rewritten, the view updates by itself. Whether you or an AI tool such as Claude Code is doing the writing, you can read along as it happens.
+- **Up to the minute**: when an open file changes, the view updates on its own. Whether you or an AI tool such as Claude Code is writing it, you always see the latest version.
 - **Sharp dresser**: the UI combines a polished custom design, drawn with Direct2D from SVG embedded in the exe, with lightweight native Windows dialogs from Common Controls 6. It stays crisp on high-DPI displays. Light and dark themes, and an accent color of your choice.
 - **Tidy by nature**: every file after the first opens in a tab. Files you open from Explorer are added as tabs to the window you used last, so windows don't pile up. Drag a tab out to give it its own window, or onto another window to move it there.
 - **Keeps to itself**: no network access, so it works offline too (clicking a web link in a file opens your browser). Safe to use with internal documents.
