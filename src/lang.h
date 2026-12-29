@@ -4,7 +4,7 @@
 #include <string>
 
 // 言語の並び（settings.ini とメニューの順）。増やすときは lang.cpp の表に列を足す
-enum Lang { kLangJa = 0, kLangEn, kLangFr, kLangDe, kLangIt, kLangZh, kLangEs, kLangCount };
+enum Lang { kLangJa = 0, kLangEn, kLangFr, kLangDe, kLangIt, kLangZh, kLangEs, kLangKo, kLangCount };
 const int kLangSystem = -1;   // Windows の表示言語に合わせる
 
 enum StrId {
@@ -23,7 +23,7 @@ enum StrId {
     S_COUNT
 };
 
-// 言語を決める（kLangSystem なら Windows の表示言語。7つのどれでもなければ English）
+// 言語を決める（kLangSystem なら Windows の表示言語。8つのどれでもなければ English）
 void SetLanguage(int setting);
 int CurrentLanguage();
 // 言語の名前（その言語自身の書き方。メニュー用）

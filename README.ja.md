@@ -39,7 +39,7 @@ ChatGPT や Claude などの AI が書き出した `.md` ファイルを読む�
 - 検索、印刷、拡大・縮小
 - 最近使ったファイル、前回開いていたファイルの復元（初期設定はオフ）
 - テーマ（ライト / ダーク / Windows の設定に合わせる）、フォント、基準の色の変更、ウィンドウサイズの記憶
-- 表示言語：日本語、English、Français、Deutsch、Italiano、简体中文、Español
+- 表示言語：日本語、English、Français、Deutsch、Italiano、简体中文、Español、한국어
 - 文字コード：UTF-8、UTF-16、Shift_JIS を自動で判別するので、文字化けしません
 
 ## 動作環境

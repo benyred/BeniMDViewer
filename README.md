@@ -38,7 +38,7 @@ It was made for reading the `.md` files that AI tools such as ChatGPT and Claude
 - Find, print, zoom
 - Recent files, and reopening the files from your last session (off by default)
 - Themes (light / dark / follow Windows), fonts, accent color, and remembering the window size
-- Languages: 日本語, English, Français, Deutsch, Italiano, 简体中文, Español
+- Languages: 日本語, English, Français, Deutsch, Italiano, 简体中文, Español, 한국어
 - Encodings: UTF-8, UTF-16 and Shift_JIS are detected automatically, so text never comes out garbled
 
 ## Requirements
