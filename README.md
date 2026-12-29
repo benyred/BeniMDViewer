@@ -23,7 +23,7 @@ It was made for reading the `.md` files that AI tools such as ChatGPT and Claude
 
 <br>
 
-![Open Recent, the Settings menu with Reopen Files from Last Session, and collapsible details with math](docs/bmdv120-ss2.png)
+![Open Recent, the Settings menu with Reopen Files from Last Session, and collapsible details with math](docs/bmdv122-ss2.png)
 
 ## Features
 
